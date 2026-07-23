@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+venv/
+
+# PyInstaller intermediate build artifacts (not the final exe)
+/build/
+
+# Runtime-generated files -- may contain your real API key, personal
+# template screenshots, or local run history. Never commit these.
+/logs/
+/dist/config.yaml
+/dist/logs/
+/dist/templates/
+/templates/*.png
+
+# OS/editor cruft
+Thumbs.db
+.DS_Store

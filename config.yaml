@@ -1,0 +1,71 @@
+# Example configuration for the screen-reading autoclicker.
+#
+# You normally never need to hand-edit this -- the GUI (ScrAutoClicker.exe /
+# `python -m autoclicker.gui`) reads and rewrites it for you. This file is
+# useful as documentation, and for running the engine from the CLI (main.py).
+#
+# "match: template"  -> looks for a reference image (a screenshot crop you saved
+#                       under templates/) somewhere on screen via OpenCV template
+#                       matching. Good for icons/buttons that look the same every time.
+#
+# "match: text"       -> runs OCR (Tesseract) over the screen/region and looks for
+#                       a text string. Good for labels/buttons whose position moves
+#                       but whose text stays the same.
+#
+# "match: ai"         -> sends a screenshot to Claude (Anthropic's API) along with
+#                       an "instruction" describing what to find in plain English.
+#                       Good for anything a picture or exact text can't pin down.
+#                       Needs settings.anthropic_api_key set and costs a small
+#                       amount per check -- see TUTORIAL.md. Checked on its own,
+#                       slower timer (settings.ai_poll_interval_ms), not the fast
+#                       poll_interval_ms loop used for template/text.
+#
+# Coordinates in "region" are [x, y, width, height] in screen pixels, top-left origin.
+# Leave region as null to scan the whole primary monitor (slower).
+
+settings:
+  poll_interval_ms: 500        # how often to re-scan the screen for template/text targets
+  confidence_threshold: 0.85   # template match strictness (0-1, higher = stricter)
+  click_cooldown_ms: 2000      # minimum time between two clicks on the SAME target
+  toggle_hotkey: "f6"          # start/pause the loop
+  panic_hotkey: "f7"           # instantly stop and exit the program
+  region: null                 # e.g. [0, 0, 1920, 1080] to restrict scanning
+  dry_run: true                # true = log matches but never actually click (safe default)
+  move_mouse_duration: 0.1     # seconds pyautogui takes to glide the mouse to target
+  anthropic_api_key: null      # your Claude API key, or leave null to use the ANTHROPIC_API_KEY env var
+  ai_model: claude-opus-4-8    # which Claude model checks "match: ai" targets
+  ai_poll_interval_ms: 4000    # how often "ai" targets are allowed to call the API
+
+targets:
+  - name: example_ok_button
+    match: template
+    template: templates/example_ok_button.png
+    action: click
+    button: left
+    once: false
+
+  - name: example_continue_text
+    match: text
+    text: "Continue"
+    case_sensitive: false
+    action: click
+    click_offset: [0, 0]
+    once: false
+
+  # Example of a "type text into a field" rule: find the field by its template
+  # image, click it, then type into it.
+  - name: example_input_field
+    match: template
+    template: templates/example_input_field.png
+    action: type
+    text: "hello world"
+    press_enter_after: false
+    once: true
+
+  # Example AI target: describe what to find instead of giving an exact
+  # image or string. Requires settings.anthropic_api_key to be set.
+  - name: example_ai_accept_button
+    match: ai
+    instruction: "the blue Accept or Continue button, usually near the bottom of the window"
+    action: click
+    once: false
