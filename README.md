@@ -1,8 +1,13 @@
-# scrautoclicker
+# ScrAutoClicker — AI Screen-Reading Autoclicker for Windows
 
-A screen-reading autoclicker for Windows, with a desktop GUI. It scans the
-screen on a loop, looks for things you've told it to look for, and
-clicks/types when it finds them. Three ways to describe what to look for:
+![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
+![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6.svg)
+![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)
+
+ScrAutoClicker is a free, open-source autoclicker for Windows that scans
+your screen on a loop, looks for things you've told it to look for, and
+clicks or types when it finds them — a desktop GUI on top of an automation
+engine that supports three ways to describe what to look for:
 
 - `match: template` — a reference icon/button image, matched locally with
   OpenCV. Free, offline, fast.
