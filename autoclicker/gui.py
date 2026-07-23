@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import os
 import queue
+import re
 import sys
 import threading
 import tkinter as tk
@@ -26,12 +27,97 @@ from .engine import Engine
 from .run_engine import RunEngine
 
 ctk.set_appearance_mode("dark")
-ctk.set_default_color_theme("blue")
+ctk.set_default_color_theme("green")
 
 ACTIONS_ALL = ["click", "double_click", "right_click", "type"]
 ACTIONS_NO_TYPE = ["click", "double_click", "right_click"]
 BUTTONS = ["left", "right", "middle"]
 AI_MODELS = ["claude-opus-4-8", "claude-sonnet-5", "claude-haiku-4-5"]
+
+# ---------------------------------------------------------------------------
+# Design system. One accent (matches the CTk "green" theme + the app icon),
+# a small semantic palette, and shared type/spacing -- used everywhere below
+# instead of one-off hex strings, so the whole app reads as one system.
+# ---------------------------------------------------------------------------
+ACCENT = "#2fa572"
+ACCENT_BRIGHT = "#4fd8a0"
+DANGER = "#e5484d"
+DANGER_HOVER = "#c53d41"
+NEUTRAL = "#3a3a3a"
+NEUTRAL_HOVER = "#4a4a4a"
+SURFACE = "#242424"
+TEXT_MUTED = "#9a9a9a"
+TEXT_FAINT = "#6b6b6b"
+
+BADGE_COLORS = {"template": "#4d8dff", "text": "#c084fc", "ai": ACCENT}
+BADGE_LABELS = {"template": "IMG", "text": "TXT", "ai": "AI"}
+
+FONT_HEADING = ("Segoe UI", 13, "bold")
+FONT_NAME = ("Segoe UI", 13, "bold")
+FONT_BODY = ("Segoe UI", 12)
+FONT_SMALL = ("Segoe UI", 11)
+FONT_MONO = ("Consolas", 11)
+
+LOG_TAG_COLORS = {
+    "error": "#ff7a7a",
+    "warning": "#e8b339",
+    "match": ACCENT_BRIGHT,
+    "state": "#7aa2f7",
+    "dryrun": TEXT_MUTED,
+    "default": "#d4d4d4",
+}
+
+_COORD_RE = re.compile(r"at \((\d+),\s*(\d+)\)")
+
+
+def _show_coordinate_marker(root: tk.Misc, x: int, y: int):
+    """A transient crosshair drawn at an absolute screen position, so a user
+    can click a log line's "at (x, y)" and see exactly where a match (or a
+    dry-run/performed action) landed, instead of having to picture raw
+    numbers. Self-dismisses; also closable by clicking it."""
+    size = 70
+    marker = tk.Toplevel(root)
+    marker.overrideredirect(True)
+    marker.attributes("-topmost", True)
+    transparent_key = "#010203"
+    try:
+        marker.attributes("-transparentcolor", transparent_key)
+    except tk.TclError:
+        pass  # -transparentcolor is Windows-only; harmless no-op elsewhere
+    marker.geometry(f"{size}x{size}+{x - size // 2}+{y - size // 2}")
+    canvas = tk.Canvas(marker, width=size, height=size, bg=transparent_key, highlightthickness=0)
+    canvas.pack()
+    pad = 8
+    canvas.create_oval(pad, pad, size - pad, size - pad, outline=ACCENT_BRIGHT, width=3)
+    canvas.create_line(size // 2, 4, size // 2, size - 4, fill=ACCENT_BRIGHT, width=1)
+    canvas.create_line(4, size // 2, size - 4, size // 2, fill=ACCENT_BRIGHT, width=1)
+    marker.bind("<Button-1>", lambda _e: marker.destroy())
+    canvas.bind("<Button-1>", lambda _e: marker.destroy())
+    marker.after(1600, marker.destroy)
+
+
+def _classify_log_line(line: str) -> str:
+    if " [ERROR]" in line or " [CRITICAL]" in line or "Traceback" in line:
+        return "error"
+    if " [WARNING]" in line:
+        return "warning"
+    if "[DRY RUN]" in line:
+        return "dryrun"
+    if "MATCH " in line or "performed " in line:
+        return "match"
+    if any(word in line for word in ("PAUSED", "RESUMED", "STOPPING", "started", "stopped")):
+        return "state"
+    return "default"
+
+
+def _section_header(parent, text: str, row: int, pady=(18, 6)):
+    """A small bold label with an accent-colored underline, used to separate
+    groups of fields inside dialogs without a heavier boxed-panel look."""
+    ctk.CTkLabel(parent, text=text, font=FONT_HEADING, text_color=ACCENT_BRIGHT).grid(
+        row=row, column=0, padx=16, pady=pady, sticky="w"
+    )
+    rule = ctk.CTkFrame(parent, height=2, fg_color=NEUTRAL, corner_radius=0)
+    rule.grid(row=row + 1, column=0, padx=16, pady=(0, 4), sticky="ew")
 
 
 class _QueueLogHandler(logging.Handler):
@@ -95,6 +181,39 @@ def _tk_keysym_to_pynput(keysym: str) -> str:
     return _TK_KEYSYM_TO_PYNPUT.get(lowered, lowered)
 
 
+ROW_HEIGHT = 64
+
+
+def _make_row(parent, accent_color: str) -> tuple:
+    """A card-style row with a colored accent bar down the left edge --
+    used for both target and run rows so match type / state reads at a
+    glance without having to parse the row's text. Height is pinned and
+    propagation disabled so the card can't stretch to fill leftover
+    scrollable-frame space -- CTkScrollableFrame otherwise happily hands a
+    single child row far more vertical room than its content needs."""
+    row = ctk.CTkFrame(parent, fg_color=SURFACE, corner_radius=8, height=ROW_HEIGHT)
+    row.pack(fill="x", pady=3, padx=2)
+    row.pack_propagate(False)
+    accent = ctk.CTkFrame(row, width=4, fg_color=accent_color, corner_radius=0)
+    accent.pack(side="left", fill="y")
+    return row, accent
+
+
+def _badge(parent, text: str, color: str) -> ctk.CTkLabel:
+    return ctk.CTkLabel(
+        parent, text=text, font=("Segoe UI", 10, "bold"), text_color="#0b0b0b",
+        fg_color=color, corner_radius=5, width=34, height=18,
+    )
+
+
+def _empty_state(parent, glyph: str, heading: str, subtext: str):
+    box = ctk.CTkFrame(parent, fg_color="transparent")
+    box.pack(fill="x", pady=36)
+    ctk.CTkLabel(box, text=glyph, font=("Segoe UI", 30), text_color=NEUTRAL_HOVER).pack()
+    ctk.CTkLabel(box, text=heading, font=FONT_HEADING, text_color=TEXT_MUTED).pack(pady=(10, 2))
+    ctk.CTkLabel(box, text=subtext, font=FONT_SMALL, text_color=TEXT_FAINT).pack()
+
+
 def _tray_image() -> Image.Image:
     icon_file = os.path.join(paths.bundle_dir(), "assets", "icon.ico")
     if os.path.isfile(icon_file):
@@ -136,15 +255,19 @@ class TargetDialog(ctk.CTkToplevel):
         self.geometry("480x620")
         self.minsize(420, 340)
 
+        ctk.CTkFrame(self, height=4, fg_color=BADGE_COLORS[match_type], corner_radius=0).pack(fill="x", side="top")
+
         # Error label + Save/Cancel are packed first (side="bottom") so they
         # always stay visible; the scrollable body takes whatever room is left.
         bottom_bar = ctk.CTkFrame(self, fg_color="transparent")
         bottom_bar.pack(side="bottom", fill="x", padx=16, pady=12)
-        self.error_label = ctk.CTkLabel(bottom_bar, text="", text_color="#ff6b6b")
+        self.error_label = ctk.CTkLabel(bottom_bar, text="", text_color=DANGER)
         self.error_label.pack(anchor="w")
         btn_frame = ctk.CTkFrame(bottom_bar, fg_color="transparent")
         btn_frame.pack(anchor="e", pady=(8, 0))
-        ctk.CTkButton(btn_frame, text="Cancel", fg_color="gray40", command=self.destroy).grid(row=0, column=0, padx=(0, 8))
+        ctk.CTkButton(btn_frame, text="Cancel", fg_color=NEUTRAL, hover_color=NEUTRAL_HOVER, command=self.destroy).grid(
+            row=0, column=0, padx=(0, 8)
+        )
         ctk.CTkButton(btn_frame, text="Save", command=self._save).grid(row=0, column=1)
 
         body = ctk.CTkScrollableFrame(self, label_text="")
@@ -208,7 +331,7 @@ class TargetDialog(ctk.CTkToplevel):
                     "• If it's one of several similar items (a list, sidebar, or menu), name the\n"
                     "  exact item and its neighbors, not just \"an item in the list\"."
                 ),
-                text_color="gray60", font=("Segoe UI", 11), justify="left", anchor="w",
+                text_color=TEXT_MUTED, font=FONT_SMALL, justify="left", anchor="w",
             ).grid(row=row, column=0, padx=16, pady=(8, 0), sticky="w")
             row += 1
             ctk.CTkLabel(
@@ -221,15 +344,17 @@ class TargetDialog(ctk.CTkToplevel):
                     "  Bad:  \"the blue button\"\n"
                     "  Good: \"the blue 'Continue' button in the bottom-right of the dialog\""
                 ),
-                text_color="gray50", font=("Consolas", 10), justify="left", anchor="w",
+                text_color=TEXT_FAINT, font=("Consolas", 10), justify="left", anchor="w",
             ).grid(row=row, column=0, padx=16, pady=(10, 0), sticky="w")
             row += 1
             ctk.CTkLabel(
                 body, text="Uses the Claude API — costs a small amount per check (see Settings).",
-                text_color="gray60", font=("Segoe UI", 11),
+                text_color=TEXT_MUTED, font=FONT_SMALL,
             ).grid(row=row, column=0, padx=16, pady=(10, 0), sticky="w")
             row += 1
 
+        _section_header(body, "What to do", row)
+        row += 2
         ctk.CTkLabel(body, text="Action").grid(row=row, column=0, sticky="w", **pad)
         row += 1
         action_values = ACTIONS_NO_TYPE if match_type == "text" else ACTIONS_ALL
@@ -363,11 +488,13 @@ class SettingsDialog(ctk.CTkToplevel):
         # always stay visible; the scrollable body takes whatever room is left.
         bottom_bar = ctk.CTkFrame(self, fg_color="transparent")
         bottom_bar.pack(side="bottom", fill="x", padx=16, pady=12)
-        self.error_label = ctk.CTkLabel(bottom_bar, text="", text_color="#ff6b6b")
+        self.error_label = ctk.CTkLabel(bottom_bar, text="", text_color=DANGER)
         self.error_label.pack(anchor="w")
         btn_frame = ctk.CTkFrame(bottom_bar, fg_color="transparent")
         btn_frame.pack(anchor="e", pady=(8, 0))
-        ctk.CTkButton(btn_frame, text="Cancel", fg_color="gray40", command=self.destroy).grid(row=0, column=0, padx=(0, 8))
+        ctk.CTkButton(btn_frame, text="Cancel", fg_color=NEUTRAL, hover_color=NEUTRAL_HOVER, command=self.destroy).grid(
+            row=0, column=0, padx=(0, 8)
+        )
         ctk.CTkButton(btn_frame, text="Save", command=self._save).grid(row=0, column=1)
 
         body = ctk.CTkScrollableFrame(self, label_text="")
@@ -383,6 +510,8 @@ class SettingsDialog(ctk.CTkToplevel):
             return e
 
         r = 0
+        _section_header(body, "Detection & Timing", r, pady=(4, 6))
+        r += 2
         entries["poll_interval_ms"] = field("Scan interval (ms) — how often the screen is checked", settings.poll_interval_ms, r)
         r += 2
         entries["confidence_threshold"] = field("Template match strictness (0–1, higher = stricter)", settings.confidence_threshold, r)
@@ -390,6 +519,9 @@ class SettingsDialog(ctk.CTkToplevel):
         entries["click_cooldown_ms"] = field("Click cooldown (ms) — min. time between repeat clicks on the same target", settings.click_cooldown_ms, r)
         r += 2
         entries["move_mouse_duration"] = field("Mouse glide duration (seconds)", settings.move_mouse_duration, r)
+        r += 2
+
+        _section_header(body, "Hotkeys", r)
         r += 2
         ctk.CTkLabel(body, text="Start hotkey (works even while stopped)").grid(row=r, column=0, padx=16, pady=(12, 0), sticky="w")
         r += 1
@@ -404,21 +536,20 @@ class SettingsDialog(ctk.CTkToplevel):
         self._build_hotkey_row(body, r, "panic")
         r += 1
 
-        ctk.CTkLabel(body, text="Scan region").grid(row=r, column=0, padx=16, pady=(12, 0), sticky="w")
-        r += 1
-        self.region_label = ctk.CTkLabel(body, text=_format_region(settings.region), text_color="gray70")
+        _section_header(body, "Scan Region", r)
+        r += 2
+        self.region_label = ctk.CTkLabel(body, text=_format_region(settings.region), text_color=TEXT_MUTED)
         self.region_label.grid(row=r, column=0, padx=16, pady=(2, 0), sticky="w")
         r += 1
         region_btns = ctk.CTkFrame(body, fg_color="transparent")
         region_btns.grid(row=r, column=0, padx=16, pady=(4, 0), sticky="w")
         ctk.CTkButton(region_btns, text="Set Region…", command=self._set_region, width=120).grid(row=0, column=0, padx=(0, 8))
-        ctk.CTkButton(region_btns, text="Use Whole Screen", command=self._clear_region, width=140).grid(row=0, column=1)
+        ctk.CTkButton(region_btns, text="Use Whole Screen", fg_color=NEUTRAL, hover_color=NEUTRAL_HOVER,
+                      command=self._clear_region, width=140).grid(row=0, column=1)
         r += 1
 
-        ctk.CTkLabel(body, text="— Claude AI target settings —", font=("Segoe UI", 12, "bold")).grid(
-            row=r, column=0, padx=16, pady=(18, 0), sticky="w"
-        )
-        r += 1
+        _section_header(body, "Claude AI Target Settings", r)
+        r += 2
         ctk.CTkLabel(body, text="Anthropic API key (from console.anthropic.com)").grid(row=r, column=0, padx=16, pady=(10, 0), sticky="w")
         r += 1
         key_frame = ctk.CTkFrame(body, fg_color="transparent")
@@ -427,7 +558,8 @@ class SettingsDialog(ctk.CTkToplevel):
         self.api_key_entry.insert(0, settings.anthropic_api_key or "")
         self.api_key_entry.grid(row=0, column=0)
         _disable_copy(self.api_key_entry)
-        ctk.CTkButton(key_frame, text="Show", width=60, command=self._toggle_key_visibility).grid(row=0, column=1, padx=(8, 0))
+        ctk.CTkButton(key_frame, text="Show", width=60, fg_color=NEUTRAL, hover_color=NEUTRAL_HOVER,
+                      command=self._toggle_key_visibility).grid(row=0, column=1, padx=(8, 0))
         r += 1
 
         ctk.CTkLabel(body, text="AI model").grid(row=r, column=0, padx=16, pady=(12, 0), sticky="w")
@@ -452,9 +584,12 @@ class SettingsDialog(ctk.CTkToplevel):
         current = getattr(self, attr)
         frame = ctk.CTkFrame(parent, fg_color="transparent")
         frame.grid(row=row, column=0, padx=16, pady=(2, 0), sticky="w")
-        value_label = ctk.CTkLabel(frame, text=current.upper(), width=90, fg_color="gray20", corner_radius=6)
+        value_label = ctk.CTkLabel(
+            frame, text=current.upper(), width=90, font=("Consolas", 12, "bold"),
+            text_color=ACCENT_BRIGHT, fg_color="#1a1a1a", corner_radius=6,
+        )
         value_label.grid(row=0, column=0, padx=(0, 8))
-        button = ctk.CTkButton(frame, text="Change…", width=90)
+        button = ctk.CTkButton(frame, text="Change…", width=90, fg_color=NEUTRAL, hover_color=NEUTRAL_HOVER)
         button.configure(command=lambda: self._start_hotkey_capture(which, value_label, button))
         button.grid(row=0, column=1)
 
@@ -533,13 +668,17 @@ class RunDialog(ctk.CTkToplevel):
         self.geometry("480x600")
         self.minsize(420, 360)
 
+        ctk.CTkFrame(self, height=4, fg_color=ACCENT, corner_radius=0).pack(fill="x", side="top")
+
         bottom_bar = ctk.CTkFrame(self, fg_color="transparent")
         bottom_bar.pack(side="bottom", fill="x", padx=16, pady=12)
-        self.error_label = ctk.CTkLabel(bottom_bar, text="", text_color="#ff6b6b")
+        self.error_label = ctk.CTkLabel(bottom_bar, text="", text_color=DANGER)
         self.error_label.pack(anchor="w")
         btn_frame = ctk.CTkFrame(bottom_bar, fg_color="transparent")
         btn_frame.pack(anchor="e", pady=(8, 0))
-        ctk.CTkButton(btn_frame, text="Cancel", fg_color="gray40", command=self.destroy).grid(row=0, column=0, padx=(0, 8))
+        ctk.CTkButton(btn_frame, text="Cancel", fg_color=NEUTRAL, hover_color=NEUTRAL_HOVER, command=self.destroy).grid(
+            row=0, column=0, padx=(0, 8)
+        )
         ctk.CTkButton(btn_frame, text="Save", command=self._save).grid(row=0, column=1)
 
         body = ctk.CTkScrollableFrame(self, label_text="")
@@ -552,27 +691,29 @@ class RunDialog(ctk.CTkToplevel):
         if existing:
             self.name_entry.insert(0, existing.name)
 
-        ctk.CTkLabel(body, text="Steps — played back in this order, one at a time").grid(
-            row=2, column=0, sticky="w", **pad
-        )
+        _section_header(body, "Steps", 2)
+        ctk.CTkLabel(
+            body, text="Played back in this order, one at a time.", font=FONT_SMALL, text_color=TEXT_MUTED,
+        ).grid(row=4, column=0, sticky="w", padx=16)
 
         add_row = ctk.CTkFrame(body, fg_color="transparent")
-        add_row.grid(row=3, column=0, padx=16, pady=(4, 0), sticky="w")
+        add_row.grid(row=5, column=0, padx=16, pady=(8, 0), sticky="w")
         target_names = [t.name for t in master.config.targets] or ["(no targets)"]
         self.step_picker = ctk.CTkOptionMenu(add_row, values=target_names, width=220)
         self.step_picker.grid(row=0, column=0, padx=(0, 8))
         ctk.CTkButton(add_row, text="Add Step", width=90, command=self._add_step).grid(row=0, column=1)
 
         self.steps_frame = ctk.CTkFrame(body, fg_color="transparent")
-        self.steps_frame.grid(row=4, column=0, padx=16, pady=(8, 0), sticky="w")
+        self.steps_frame.grid(row=6, column=0, padx=16, pady=(10, 0), sticky="w")
 
+        _section_header(body, "Looping", 7)
         self.loop_chk = ctk.CTkCheckBox(body, text="Repeat this run", command=self._on_loop_toggle)
         if existing and existing.loop:
             self.loop_chk.select()
-        self.loop_chk.grid(row=5, column=0, padx=16, pady=(14, 0), sticky="w")
+        self.loop_chk.grid(row=9, column=0, padx=16, pady=(4, 0), sticky="w")
 
         self.loop_count_frame = ctk.CTkFrame(body, fg_color="transparent")
-        self.loop_count_frame.grid(row=6, column=0, padx=16, pady=(6, 0), sticky="w")
+        self.loop_count_frame.grid(row=10, column=0, padx=16, pady=(8, 0), sticky="w")
         ctk.CTkLabel(self.loop_count_frame, text="Repeat count (0 = loop forever)").grid(row=0, column=0, sticky="w")
         self.loop_count_entry = ctk.CTkEntry(self.loop_count_frame, width=100)
         self.loop_count_entry.insert(0, str(existing.loop_count if existing else 0))
@@ -608,18 +749,21 @@ class RunDialog(ctk.CTkToplevel):
         for child in self.steps_frame.winfo_children():
             child.destroy()
         if not self.staged_steps:
-            ctk.CTkLabel(self.steps_frame, text="No steps yet — add one above.", text_color="gray60").grid(
+            ctk.CTkLabel(self.steps_frame, text="No steps yet — add one above.", text_color=TEXT_FAINT).grid(
                 row=0, column=0, sticky="w"
             )
             return
         for i, name in enumerate(self.staged_steps):
-            row = ctk.CTkFrame(self.steps_frame, fg_color="transparent")
-            row.grid(row=i, column=0, sticky="w", pady=2)
-            ctk.CTkLabel(row, text=f"{i + 1}. {name}", width=200, anchor="w").grid(row=0, column=0, padx=(0, 8))
-            ctk.CTkButton(row, text="▲", width=28, command=lambda i=i: self._move_step(i, -1)).grid(row=0, column=1, padx=2)
-            ctk.CTkButton(row, text="▼", width=28, command=lambda i=i: self._move_step(i, 1)).grid(row=0, column=2, padx=2)
-            ctk.CTkButton(row, text="✕", width=28, fg_color="#a83232", hover_color="#822525",
-                          command=lambda i=i: self._remove_step(i)).grid(row=0, column=3, padx=2)
+            row = ctk.CTkFrame(self.steps_frame, fg_color=SURFACE, corner_radius=6)
+            row.grid(row=i, column=0, sticky="w", pady=3)
+            _badge(row, str(i + 1), ACCENT).grid(row=0, column=0, padx=(8, 8), pady=6)
+            ctk.CTkLabel(row, text=name, width=190, anchor="w").grid(row=0, column=1, padx=(0, 8))
+            ctk.CTkButton(row, text="▲", width=28, fg_color=NEUTRAL, hover_color=NEUTRAL_HOVER,
+                          command=lambda i=i: self._move_step(i, -1)).grid(row=0, column=2, padx=2)
+            ctk.CTkButton(row, text="▼", width=28, fg_color=NEUTRAL, hover_color=NEUTRAL_HOVER,
+                          command=lambda i=i: self._move_step(i, 1)).grid(row=0, column=3, padx=2)
+            ctk.CTkButton(row, text="✕", width=28, fg_color=DANGER, hover_color=DANGER_HOVER,
+                          command=lambda i=i: self._remove_step(i)).grid(row=0, column=4, padx=(2, 8))
 
     def _save(self):
         name = self.name_entry.get().strip()
@@ -686,26 +830,33 @@ class ScrAutoClickerApp(ctk.CTk):
     # ---------- UI construction ----------
 
     def _build_ui(self):
-        top = ctk.CTkFrame(self)
+        self._status = "idle"
+
+        top = ctk.CTkFrame(self, fg_color=SURFACE, corner_radius=10)
         top.pack(fill="x", padx=12, pady=(12, 6))
 
-        self.start_btn = ctk.CTkButton(top, text="Start", width=100, command=self._start_engine)
-        self.start_btn.pack(side="left", padx=(8, 4), pady=8)
-        self.stop_btn = ctk.CTkButton(top, text="Stop", width=100, fg_color="#a83232", hover_color="#822525",
+        self.start_btn = ctk.CTkButton(top, text="▶  Start", width=110, command=self._start_engine)
+        self.start_btn.pack(side="left", padx=(10, 4), pady=10)
+        self.stop_btn = ctk.CTkButton(top, text="⏹  Stop", width=100, fg_color=DANGER, hover_color=DANGER_HOVER,
                                        state="disabled", command=self._stop_engine)
-        self.stop_btn.pack(side="left", padx=4, pady=8)
+        self.stop_btn.pack(side="left", padx=4, pady=10)
 
         self.dry_run_switch = ctk.CTkSwitch(top, text="Dry run (safe — logs only, never clicks)", command=self._on_dry_run_toggle)
         if self.config.settings.dry_run:
             self.dry_run_switch.select()
         self.dry_run_switch.pack(side="left", padx=20)
 
-        self.status_label = ctk.CTkLabel(top, text="● Idle", text_color="gray60", font=("Segoe UI", 13, "bold"))
-        self.status_label.pack(side="right", padx=(4, 8))
+        status_pill = ctk.CTkFrame(top, fg_color=NEUTRAL, corner_radius=14)
+        status_pill.pack(side="right", padx=(4, 10), pady=10)
+        self.status_label = ctk.CTkLabel(
+            status_pill, text="●  Idle", text_color=TEXT_MUTED, font=FONT_HEADING,
+        )
+        self.status_label.pack(padx=14, pady=4)
 
-        ctk.CTkButton(top, text="Settings", width=90, fg_color="gray40", command=self._open_settings).pack(side="right", padx=4)
+        ctk.CTkButton(top, text="⚙  Settings", width=100, fg_color=NEUTRAL, hover_color=NEUTRAL_HOVER,
+                      command=self._open_settings).pack(side="right", padx=4)
 
-        self.hotkey_label = ctk.CTkLabel(self, text=self._hotkey_text(), text_color="gray60")
+        self.hotkey_label = ctk.CTkLabel(self, text=self._hotkey_text(), font=FONT_SMALL, text_color=TEXT_FAINT)
         self.hotkey_label.pack(anchor="w", padx=20)
 
         self.tabview = ctk.CTkTabview(self)
@@ -715,9 +866,12 @@ class ScrAutoClickerApp(ctk.CTk):
 
         add_bar = ctk.CTkFrame(targets_tab, fg_color="transparent")
         add_bar.pack(fill="x", pady=(4, 4))
-        ctk.CTkButton(add_bar, text="+ Template Target", command=lambda: self._open_target_dialog("template")).pack(side="left", padx=4)
-        ctk.CTkButton(add_bar, text="+ Text Target", command=lambda: self._open_target_dialog("text")).pack(side="left", padx=4)
-        ctk.CTkButton(add_bar, text="+ AI Target", command=lambda: self._open_target_dialog("ai")).pack(side="left", padx=4)
+        ctk.CTkButton(add_bar, text="+ Template Target", fg_color=NEUTRAL, hover_color=BADGE_COLORS["template"],
+                      command=lambda: self._open_target_dialog("template")).pack(side="left", padx=4)
+        ctk.CTkButton(add_bar, text="+ Text Target", fg_color=NEUTRAL, hover_color=BADGE_COLORS["text"],
+                      command=lambda: self._open_target_dialog("text")).pack(side="left", padx=4)
+        ctk.CTkButton(add_bar, text="+ AI Target", fg_color=NEUTRAL, hover_color=BADGE_COLORS["ai"],
+                      command=lambda: self._open_target_dialog("ai")).pack(side="left", padx=4)
 
         self.target_list = ctk.CTkScrollableFrame(targets_tab, label_text="")
         self.target_list.pack(fill="both", expand=True, pady=(4, 4))
@@ -727,21 +881,31 @@ class ScrAutoClickerApp(ctk.CTk):
         ctk.CTkButton(run_add_bar, text="+ New Run", command=self._open_run_dialog).pack(side="left", padx=4)
         ctk.CTkLabel(
             run_add_bar, text="A run plays existing targets back in order, once or on a loop.",
-            text_color="gray60",
+            font=FONT_SMALL, text_color=TEXT_FAINT,
         ).pack(side="left", padx=12)
 
         self.run_list = ctk.CTkScrollableFrame(runs_tab, label_text="")
         self.run_list.pack(fill="both", expand=True, pady=(4, 4))
 
-        log_frame = ctk.CTkFrame(self)
+        log_frame = ctk.CTkFrame(self, fg_color=SURFACE, corner_radius=10)
         log_frame.pack(fill="both", expand=False, padx=12, pady=(0, 12))
         log_header = ctk.CTkFrame(log_frame, fg_color="transparent")
         log_header.pack(fill="x")
-        ctk.CTkLabel(log_header, text="Log").pack(side="left", padx=8, pady=4)
-        ctk.CTkButton(log_header, text="Clear", width=60, command=self._clear_log).pack(side="right", padx=8, pady=4)
-        self.log_box = ctk.CTkTextbox(log_frame, height=160, font=("Consolas", 11))
+        ctk.CTkLabel(log_header, text="Log", font=FONT_HEADING, text_color=TEXT_MUTED).pack(side="left", padx=10, pady=6)
+        ctk.CTkButton(log_header, text="Clear", width=60, fg_color=NEUTRAL, hover_color=NEUTRAL_HOVER,
+                      command=self._clear_log).pack(side="right", padx=8, pady=4)
+        self.log_box = ctk.CTkTextbox(log_frame, height=160, font=FONT_MONO, fg_color="#1a1a1a")
         self.log_box.pack(fill="both", expand=True, padx=8, pady=(0, 8))
         self.log_box.configure(state="disabled")
+        for tag, color in LOG_TAG_COLORS.items():
+            self.log_box.tag_config(tag, foreground=color)
+        # Any log line mentioning "at (x, y)" (MATCH / performed / dry-run
+        # lines all do) becomes clickable -- shows a marker at that screen
+        # position so you can see exactly where it landed.
+        self.log_box.tag_config("coord", underline=True)
+        self.log_box.tag_bind("coord", "<Enter>", lambda e: self.log_box.configure(cursor="hand2"))
+        self.log_box.tag_bind("coord", "<Leave>", lambda e: self.log_box.configure(cursor=""))
+        self.log_box.tag_bind("coord", "<Button-1>", self._on_log_coord_click)
 
     def _hotkey_text(self) -> str:
         s = self.config.settings
@@ -757,34 +921,41 @@ class ScrAutoClickerApp(ctk.CTk):
             child.destroy()
 
         if not self.config.targets:
-            ctk.CTkLabel(self.target_list, text="No targets yet — add one above to get started.", text_color="gray60").pack(
-                anchor="w", padx=8, pady=8
+            _empty_state(
+                self.target_list, "◎", "No targets yet",
+                "Add a Template, Text, or AI target above to get started.",
             )
             return
 
         for target in self.config.targets:
-            row = ctk.CTkFrame(self.target_list)
-            row.pack(fill="x", pady=4, padx=2)
-            name_color = "gray50" if not target.enabled else None
-            summary_color = "gray50" if not target.enabled else "gray60"
+            accent = BADGE_COLORS[target.match] if target.enabled else NEUTRAL
+            row, _ = _make_row(self.target_list, accent)
+            name_color = TEXT_FAINT if not target.enabled else None
+            summary_color = TEXT_FAINT if not target.enabled else TEXT_MUTED
 
             info = ctk.CTkFrame(row, fg_color="transparent")
-            info.pack(side="left", fill="x", expand=True, padx=8, pady=6)
-            name_label = ctk.CTkLabel(info, text=target.name, font=("Segoe UI", 13, "bold"))
+            info.pack(side="left", fill="x", expand=True, padx=(10, 8), pady=8)
+            header = ctk.CTkFrame(info, fg_color="transparent")
+            header.pack(anchor="w")
+            _badge(header, BADGE_LABELS[target.match], accent if target.enabled else NEUTRAL_HOVER).pack(side="left", padx=(0, 8))
+            name_label = ctk.CTkLabel(header, text=target.name, font=FONT_NAME)
             if name_color:
                 name_label.configure(text_color=name_color)
-            name_label.pack(anchor="w")
-            ctk.CTkLabel(info, text=self._target_summary(target), text_color=summary_color).pack(anchor="w")
+            name_label.pack(side="left")
+            ctk.CTkLabel(info, text=self._target_summary(target), font=FONT_SMALL, text_color=summary_color).pack(
+                anchor="w", pady=(3, 0)
+            )
 
             btns = ctk.CTkFrame(row, fg_color="transparent")
             btns.pack(side="right", padx=8)
             toggle_text = "Enable" if not target.enabled else "Disable"
-            ctk.CTkButton(btns, text=toggle_text, width=72, fg_color="gray40",
+            toggle_color = ACCENT if not target.enabled else NEUTRAL
+            toggle_hover = ACCENT_BRIGHT if not target.enabled else NEUTRAL_HOVER
+            ctk.CTkButton(btns, text=toggle_text, width=72, fg_color=toggle_color, hover_color=toggle_hover,
                           command=lambda t=target: self._toggle_target_enabled(t)).pack(side="left", padx=4)
-            ctk.CTkButton(btns, text="Edit", width=64, command=lambda t=target: self._open_target_dialog(t.match, t)).pack(
-                side="left", padx=4
-            )
-            ctk.CTkButton(btns, text="Delete", width=64, fg_color="#a83232", hover_color="#822525",
+            ctk.CTkButton(btns, text="Edit", width=64, fg_color=NEUTRAL, hover_color=NEUTRAL_HOVER,
+                          command=lambda t=target: self._open_target_dialog(t.match, t)).pack(side="left", padx=4)
+            ctk.CTkButton(btns, text="Delete", width=64, fg_color=DANGER, hover_color=DANGER_HOVER,
                           command=lambda t=target: self._delete_target(t)).pack(side="left", padx=4)
 
     def _toggle_target_enabled(self, target: Target):
@@ -840,35 +1011,41 @@ class ScrAutoClickerApp(ctk.CTk):
             child.destroy()
 
         if not self.config.runs:
-            ctk.CTkLabel(
-                self.run_list, text="No runs yet — build one from your existing targets.", text_color="gray60"
-            ).pack(anchor="w", padx=8, pady=8)
+            _empty_state(
+                self.run_list, "▶", "No runs yet",
+                "Build one from your existing targets to play them back in order.",
+            )
             return
 
         for run in self.config.runs:
-            row = ctk.CTkFrame(self.run_list)
-            row.pack(fill="x", pady=4, padx=2)
+            active = run.name in self.run_engines
+            row, _ = _make_row(self.run_list, ACCENT if active else NEUTRAL)
 
             info = ctk.CTkFrame(row, fg_color="transparent")
-            info.pack(side="left", fill="x", expand=True, padx=8, pady=6)
-            ctk.CTkLabel(info, text=run.name, font=("Segoe UI", 13, "bold")).pack(anchor="w")
-            ctk.CTkLabel(info, text=self._run_summary(run), text_color="gray60").pack(anchor="w")
+            info.pack(side="left", fill="x", expand=True, padx=(10, 8), pady=8)
+            header = ctk.CTkFrame(info, fg_color="transparent")
+            header.pack(anchor="w")
+            if active:
+                _badge(header, "●", ACCENT).pack(side="left", padx=(0, 8))
+            ctk.CTkLabel(header, text=run.name, font=FONT_NAME).pack(side="left")
+            ctk.CTkLabel(info, text=self._run_summary(run), font=FONT_SMALL, text_color=TEXT_MUTED).pack(
+                anchor="w", pady=(3, 0)
+            )
 
             btns = ctk.CTkFrame(row, fg_color="transparent")
             btns.pack(side="right", padx=8)
-            if run.name in self.run_engines:
-                ctk.CTkButton(btns, text="Pause/Resume", width=110,
+            if active:
+                ctk.CTkButton(btns, text="Pause/Resume", width=110, fg_color=NEUTRAL, hover_color=NEUTRAL_HOVER,
                               command=lambda r=run: self._toggle_run_pause(r)).pack(side="left", padx=4)
-                ctk.CTkButton(btns, text="Stop", width=64, fg_color="#a83232", hover_color="#822525",
+                ctk.CTkButton(btns, text="Stop", width=64, fg_color=DANGER, hover_color=DANGER_HOVER,
                               command=lambda r=run: self._stop_run(r)).pack(side="left", padx=4)
             else:
                 ctk.CTkButton(btns, text="Start", width=64, command=lambda r=run: self._start_run(r)).pack(
                     side="left", padx=4
                 )
-                ctk.CTkButton(btns, text="Edit", width=64, command=lambda r=run: self._open_run_dialog(r)).pack(
-                    side="left", padx=4
-                )
-                ctk.CTkButton(btns, text="Delete", width=64, fg_color="#a83232", hover_color="#822525",
+                ctk.CTkButton(btns, text="Edit", width=64, fg_color=NEUTRAL, hover_color=NEUTRAL_HOVER,
+                              command=lambda r=run: self._open_run_dialog(r)).pack(side="left", padx=4)
+                ctk.CTkButton(btns, text="Delete", width=64, fg_color=DANGER, hover_color=DANGER_HOVER,
                               command=lambda r=run: self._delete_run(r)).pack(side="left", padx=4)
 
     @staticmethod
@@ -954,9 +1131,22 @@ class ScrAutoClickerApp(ctk.CTk):
         self.save_and_refresh()
 
     def _set_status(self, status: str):
-        colors = {"running": "#3ddc84", "paused": "#e8b339", "idle": "gray60"}
-        labels = {"running": "● Running", "paused": "● Paused", "idle": "● Idle"}
+        colors = {"running": ACCENT, "paused": "#e8b339", "idle": TEXT_MUTED}
+        labels = {"running": "●  Running", "paused": "●  Paused", "idle": "●  Idle"}
+        self._status = status
         self.status_label.configure(text=labels[status], text_color=colors[status])
+        if status == "running":
+            self._pulse_status()
+
+    def _pulse_status(self):
+        """A slow, subtle two-tone alternation on the status dot while the
+        engine is running -- a continuous state indicator, not a per-action
+        animation, so it stays calm rather than distracting."""
+        if self._status != "running":
+            return
+        current = self.status_label.cget("text_color")
+        self.status_label.configure(text_color=ACCENT_BRIGHT if current == ACCENT else ACCENT)
+        self.after(700, self._pulse_status)
 
     def _start_engine(self):
         if self.engine_thread and self.engine_thread.is_alive():
@@ -968,7 +1158,7 @@ class ScrAutoClickerApp(ctk.CTk):
         self.engine_thread = threading.Thread(target=self.engine.run, daemon=True)
         self.engine_thread.start()
         self._set_status("running")
-        self.start_btn.configure(text="Pause", command=self._toggle_pause)
+        self.start_btn.configure(text="⏸  Pause", command=self._toggle_pause)
         self.stop_btn.configure(state="normal")
         # Hide the window so the app's own UI (e.g. a target's name/buttons)
         # can never end up inside a screenshot it then scans and clicks on.
@@ -981,17 +1171,17 @@ class ScrAutoClickerApp(ctk.CTk):
         self.engine.toggle()
         if self.engine.running.is_set():
             self._set_status("running")
-            self.start_btn.configure(text="Pause")
+            self.start_btn.configure(text="⏸  Pause")
         else:
             self._set_status("paused")
-            self.start_btn.configure(text="Resume")
+            self.start_btn.configure(text="▶  Resume")
 
     def _stop_engine(self):
         if self.engine:
             self.engine.stop()
         self.engine = None
         self._set_status("idle")
-        self.start_btn.configure(text="Start", command=self._start_engine)
+        self.start_btn.configure(text="▶  Start", command=self._start_engine)
         self.stop_btn.configure(state="disabled")
         self._hide_tray_icon()
         self.deiconify()
@@ -1060,13 +1250,23 @@ class ScrAutoClickerApp(ctk.CTk):
         self.log_box.delete("1.0", "end")
         self.log_box.configure(state="disabled")
 
+    def _on_log_coord_click(self, event):
+        index = self.log_box.index(f"@{event.x},{event.y}")
+        line_text = self.log_box.get(f"{index} linestart", f"{index} lineend")
+        match = _COORD_RE.search(line_text)
+        if match:
+            _show_coordinate_marker(self, int(match.group(1)), int(match.group(2)))
+
     def _drain_log_queue(self):
         drained = False
         try:
             while True:
                 line = self._log_queue.get_nowait()
                 self.log_box.configure(state="normal")
-                self.log_box.insert("end", line + "\n")
+                tags = (_classify_log_line(line),)
+                if _COORD_RE.search(line):
+                    tags += ("coord",)
+                self.log_box.insert("end", line + "\n", tags)
                 drained = True
         except queue.Empty:
             pass
