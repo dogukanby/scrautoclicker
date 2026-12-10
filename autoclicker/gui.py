@@ -1119,6 +1119,13 @@ class ScrAutoClickerApp(ctk.CTk):
         if changed:
             self._refresh_run_list()
 
+    def _check_engine_liveness(self):
+        """The engine can now end on its own (the corner failsafe stops it),
+        so when its thread dies, reset the controls and bring the window back
+        from the tray instead of showing "Running" forever."""
+        if self.engine and self.engine_thread and not self.engine_thread.is_alive():
+            self._stop_engine()
+
     # ---------- settings ----------
 
     def _open_settings(self):
@@ -1277,6 +1284,7 @@ class ScrAutoClickerApp(ctk.CTk):
             self.log_box.see("end")
             self.log_box.configure(state="disabled")
         self._check_run_liveness()
+        self._check_engine_liveness()
         self.after(150, self._drain_log_queue)
 
     # ---------- lifecycle ----------

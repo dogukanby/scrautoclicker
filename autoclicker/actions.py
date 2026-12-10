@@ -14,6 +14,20 @@ logger = logging.getLogger("autoclicker.actions")
 pyautogui.FAILSAFE = True
 pyautogui.PAUSE = 0.05  # tiny pause pyautogui inserts after every call, keeps things sane
 
+# Re-exported so the engines can tell the failsafe apart from ordinary errors
+# (it subclasses Exception, so a bare `except Exception` would swallow it).
+FailSafeException = pyautogui.FailSafeException
+
+
+def check_failsafe() -> None:
+    """Raise FailSafeException if the mouse is parked in a screen corner.
+
+    pyautogui only runs this check inside its own mouse/keyboard calls, so in
+    dry-run mode (where none are made) the corner would otherwise do nothing.
+    The engines call this once per cycle so the corner aborts in both modes.
+    """
+    pyautogui.failSafeCheck()
+
 
 def perform(target: Target, x: int, y: int, move_duration: float, dry_run: bool) -> None:
     offset_x, offset_y = target.click_offset or [0, 0]

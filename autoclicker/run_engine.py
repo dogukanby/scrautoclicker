@@ -43,6 +43,9 @@ class RunEngine:
         interval_s = (settings.ai_poll_interval_ms if target.match == "ai" else settings.poll_interval_ms) / 1000.0
 
         while not self._stop.is_set():
+            # Checked every cycle, paused or not, so the corner also works in
+            # dry-run mode (pyautogui only checks inside its own calls).
+            actions.check_failsafe()
             if not self.running.is_set():
                 time.sleep(0.1)
                 continue
@@ -97,6 +100,8 @@ class RunEngine:
                     logger.info("run '%s' step MATCH '%s' at (%d, %d)", self.run.name, target.name, result.x, result.y)
                     try:
                         actions.perform(target, result.x, result.y, settings.move_mouse_duration, settings.dry_run)
+                    except actions.FailSafeException:
+                        raise  # not an ordinary action error: abort the whole run
                     except Exception:
                         logger.exception("run '%s': action failed for step '%s'", self.run.name, target.name)
 
@@ -105,5 +110,8 @@ class RunEngine:
                     break
                 if self.run.loop_count and iterations >= self.run.loop_count:
                     break
+        except actions.FailSafeException:
+            logger.warning("run '%s': FAILSAFE, mouse moved to a screen corner, aborting", self.run.name)
+            self.stop()
         finally:
             logger.info("run '%s' stopped", self.run.name)

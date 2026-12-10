@@ -126,21 +126,45 @@ python main.py --config config.yaml
 Flags:
 - `--dry-run` — force dry-run regardless of what's in config.yaml.
 - `--live` — force real clicking regardless of what's in config.yaml.
+- `--timeout SECONDS` — stop on its own after this many seconds. Without it
+  the engine keeps scanning until you stop it.
+- `--exit-when-done` — exit as soon as every enabled target has fired. Every
+  enabled target must have `once: true`, otherwise it refuses to start.
+
+Both exit flags are meant for scripts and AI agents driving the CLI, e.g.:
+
+```powershell
+python main.py --config task.yaml --dry-run --exit-when-done --timeout 30
+```
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| `0` | Finished: every once-target fired (`--exit-when-done`), stopped with the panic hotkey, or `--timeout` reached without `--exit-when-done` |
+| `2` | Bad arguments, or the config failed to load or validate |
+| `3` | `--timeout` reached with `--exit-when-done` while some once-targets still hadn't fired |
+| `4` | Aborted by the corner failsafe |
+| `130` | Interrupted with Ctrl+C |
+
+The last log line always says why it stopped and which once-targets are
+still pending, e.g. `finished: reason=done, pending once-targets=none, exit code 0`.
 
 Hotkeys while running (configurable via `settings.toggle_hotkey` /
 `panic_hotkey`):
 - **F6** — pause / resume.
 - **F7** — stop and exit.
-- **Move the mouse to a screen corner (0,0)** at any time — this trips
-  pyautogui's built-in failsafe and aborts immediately, even if hotkeys
-  aren't being picked up by the focused window.
+- **Move the mouse into any screen corner** at any time — this trips
+  pyautogui's built-in failsafe and stops the engine, in dry-run and live
+  mode alike, even if hotkeys aren't being picked up by the focused window.
 
 The GUI additionally has a `start_hotkey` (default **F5**) that starts the
 engine even while stopped, and lets you set all three hotkeys by pressing
 the key you want instead of typing its name (Settings → Change…) — the CLI
 doesn't need a start hotkey since running `main.py` already starts it.
 
-Logs are written to both the console and `logs/autoclicker.log`.
+Logs are written to both the console and `logs/autoclicker.log` next to
+`main.py` (the folder is created on first run).
 
 ### `config.yaml` reference
 
