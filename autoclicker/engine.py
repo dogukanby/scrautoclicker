@@ -6,8 +6,9 @@ import threading
 import time
 from typing import Optional
 
-from . import actions, ai_matcher, capture, matcher
+from . import actions, capture
 from .config import AppConfig
+from .finder import find_target
 
 logger = logging.getLogger("autoclicker.engine")
 
@@ -86,19 +87,12 @@ class Engine:
             if not self._cooldown_ok(target.name):
                 continue
 
+            if target.match == "ai":
+                if not self._ai_check_due(target.name):
+                    continue
+                self._last_ai_check[target.name] = time.time()
             try:
-                if target.match == "template":
-                    result = matcher.find_template(frame, offset, target.template, settings.confidence_threshold)
-                elif target.match == "text":
-                    result = matcher.find_text(frame, offset, target.text, target.case_sensitive)
-                else:  # "ai"
-                    if not self._ai_check_due(target.name):
-                        continue
-                    self._last_ai_check[target.name] = time.time()
-                    result = ai_matcher.find_ai(
-                        frame, offset, target.instruction, settings.anthropic_api_key, settings.ai_model,
-                        min_confidence=settings.ai_confidence_threshold,
-                    )
+                result = find_target(frame, offset, target, settings)
             except Exception:
                 logger.exception("matcher failed for target '%s'", target.name)
                 continue

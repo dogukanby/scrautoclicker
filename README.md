@@ -128,6 +128,74 @@ one, the window just minimizes while running.
 The GUI picks a font family each OS ships (Segoe UI, Helvetica Neue,
 DejaVu Sans).
 
+## Command line (scripts and AI agents)
+
+Run it straight from GitHub with [uv](https://docs.astral.sh/uv/), no clone
+or virtualenv needed:
+
+```bash
+uvx --from git+https://github.com/dogukanby/scrautoclicker scrautoclicker locate --text "Save"
+```
+
+(or `pipx install git+https://github.com/dogukanby/scrautoclicker`, then
+just `scrautoclicker ...`). `--text` also needs Tesseract installed
+([below](#1-install-tesseract-ocr-only-needed-if-you-use-match-text-targets)),
+and on macOS/Linux see [Platform support](#platform-support).
+
+| Command | What it does |
+|---|---|
+| `locate` | Find a target and print where it is. Never clicks. |
+| `click` | Find a target and click it once (`--action double_click/right_click`, `--offset DX DY`, `--dry-run`). |
+| `type` | Find a field, click it, type `--write TEXT` (`--enter` to press Enter after). |
+| `screenshot PATH` | Save the screen, or `--region X Y W H` of it, e.g. to look at it or cut a template. |
+| `watch` | Keep scanning for every target in a `config.yaml` (the classic mode, below). |
+
+Pick what to look for with exactly one of `--text "Save"` (OCR),
+`--image ok.png` (template) or `--describe "the blue Submit button"`
+(Claude vision; needs `ANTHROPIC_API_KEY`, and each check is a paid API call).
+
+```bash
+scrautoclicker locate --text "Save"
+scrautoclicker click --image ok.png --timeout 30          # wait up to 30 s for it
+scrautoclicker type --text "Name" --offset 170 0 --write "Ada" --enter
+scrautoclicker click --describe "the Accept button in the cookie banner" --dry-run
+```
+
+By default `locate`, `click` and `type` check the screen once; `--timeout`
+keeps checking (every `--interval` seconds, default 0.5, or 4 for
+`--describe`) until it shows up. `--region X Y W H` limits the search area.
+
+Each one-shot command prints exactly one JSON object on stdout (logs go to
+stderr), for example:
+
+```json
+{"command": "click", "mode": "text", "found": true, "dry_run": false, "checks": 1, "x": 232, "y": 162, "score": 1.0, "matched": "Continue", "action": "click", "action_at": [232, 162], "performed": true, "elapsed_s": 0.21}
+```
+
+When nothing is found you get `"found": false` with `"reason"`:
+`not_found`, `failsafe`, `error` (plus an `"error"` message) or
+`interrupted`. Exit codes:
+
+| Code | Meaning |
+|---|---|
+| `0` | Found (and acted, for `click`/`type`), or `watch` finished |
+| `2` | Bad arguments, or the config failed to load or validate |
+| `3` | Not found before the timeout (`watch --exit-when-done`: once-targets still pending) |
+| `4` | Aborted by the corner failsafe |
+| `5` | Runtime error, e.g. Tesseract missing, unreadable image, API error |
+| `130` | Interrupted with Ctrl+C |
+
+`type` can only type plain ASCII (a pyautogui limitation); the JSON includes a
+`"warning"` listing any characters it skipped.
+
+Installed copies (uvx/pipx/pip) keep `config.yaml`, `templates/` and `logs/`
+in a per-user folder: `%LOCALAPPDATA%\ScrAutoClicker` on Windows,
+`~/Library/Application Support/ScrAutoClicker` on macOS,
+`~/.local/share/scrautoclicker` on Linux, or wherever `SCRAUTOCLICKER_HOME`
+points. A git checkout keeps using its own folder, as before. The GUI is
+available as `scrautoclicker-gui` when installed with the `gui` extra, e.g.
+`uvx --from "scrautoclicker[gui] @ git+https://github.com/dogukanby/scrautoclicker" scrautoclicker-gui`.
+
 ## CLI setup (advanced / development)
 
 ### 1. Install Tesseract OCR (only needed if you use `match: text` targets)
@@ -176,8 +244,12 @@ the mouse, so you can verify matches are firing on the right things first.
 ### 5. Run it
 
 ```powershell
-python main.py --config config.yaml
+python main.py watch --config config.yaml
 ```
+
+(`python main.py --config config.yaml`, without `watch`, still works.)
+The one-shot commands above work from a checkout too, e.g.
+`python main.py locate --text "Save"`.
 
 Flags:
 - `--dry-run` — force dry-run regardless of what's in config.yaml.
@@ -190,18 +262,13 @@ Flags:
 Both exit flags are meant for scripts and AI agents driving the CLI, e.g.:
 
 ```powershell
-python main.py --config task.yaml --dry-run --exit-when-done --timeout 30
+python main.py watch --config task.yaml --dry-run --exit-when-done --timeout 30
 ```
 
-Exit codes:
-
-| Code | Meaning |
-|---|---|
-| `0` | Finished: every once-target fired (`--exit-when-done`), stopped with the panic hotkey, or `--timeout` reached without `--exit-when-done` |
-| `2` | Bad arguments, or the config failed to load or validate |
-| `3` | `--timeout` reached with `--exit-when-done` while some once-targets still hadn't fired |
-| `4` | Aborted by the corner failsafe |
-| `130` | Interrupted with Ctrl+C |
+`watch` exits `0` when every once-target fired (`--exit-when-done`), when
+stopped with the panic hotkey, or when `--timeout` is reached without
+`--exit-when-done`; `3` when `--timeout` hits while once-targets are still
+pending; `4` on the corner failsafe; `2` for a bad config.
 
 The last log line always says why it stopped and which once-targets are
 still pending, e.g. `finished: reason=done, pending once-targets=none, exit code 0`.
@@ -220,7 +287,8 @@ the key you want instead of typing its name (Settings → Change…) — the CLI
 doesn't need a start hotkey since running `main.py` already starts it.
 
 Logs are written to both the console and `logs/autoclicker.log` next to
-`main.py` (the folder is created on first run).
+`main.py` (the folder is created on first run; installed copies use the
+per-user folder above).
 
 ### `config.yaml` reference
 
@@ -305,7 +373,8 @@ not something this tool can verify for you.
 scrautoclicker/
   TUTORIAL.md               # start here if you just want to use the app
   config.yaml                # example rules + documentation
-  main.py                     # CLI entry point / hotkeys
+  main.py                     # runs the CLI from a checkout (same as `scrautoclicker`)
+  pyproject.toml               # package metadata for uvx/pipx/pip
   scrautoclicker_gui.py        # PyInstaller entry point for the GUI/exe
   assets/icon.ico               # app icon
   requirements.txt
@@ -315,7 +384,9 @@ scrautoclicker/
   dist/ScrAutoClicker.exe           # built exe (after running pyinstaller)
   autoclicker/
     config.py              # loads/saves/validates config.yaml (Settings/Target/Run)
-    paths.py                # exe-relative path resolution (config/templates/logs)
+    cli.py                 # `scrautoclicker` commands: watch, locate, click, type, screenshot
+    finder.py               # one target -> match, shared by the engines and the CLI
+    paths.py                # where config/templates/logs live (checkout, exe, or per-user folder)
     capture.py                # mss screen capture + frame-to-screen coordinate mapping (HiDPI)
     matcher.py                 # OpenCV template match + Tesseract OCR search
     ai_matcher.py                # Claude vision match ("match: ai" targets)

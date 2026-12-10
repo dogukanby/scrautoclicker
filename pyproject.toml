@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scrautoclicker"
+dynamic = ["version"]
+description = "Find things on screen by image, OCR text or a plain-English description (Claude vision), then click or type. Windows, macOS and Linux (X11)."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "Doğukan Bayrı" }]
+keywords = ["autoclicker", "automation", "ocr", "opencv", "pyautogui", "claude", "ai-agents"]
+dependencies = [
+    "opencv-python>=4.9.0",
+    "pytesseract>=0.3.10",
+    "mss>=9.0.1",
+    "pyautogui>=0.9.54",
+    "pynput>=1.7.6",
+    "PyYAML>=6.0.1",
+    "numpy>=1.26.0",
+    "Pillow>=10.0.0",
+    "anthropic>=0.40.0",
+]
+
+[project.optional-dependencies]
+gui = ["customtkinter>=5.2.2", "pystray>=0.19.5"]
+
+[project.scripts]
+scrautoclicker = "autoclicker.cli:entry_point"
+
+[project.gui-scripts]
+scrautoclicker-gui = "autoclicker.gui:main"
+
+[project.urls]
+Homepage = "https://github.com/dogukanby/scrautoclicker"
+
+[tool.setuptools]
+packages = ["autoclicker"]
+
+[tool.setuptools.dynamic]
+version = { attr = "autoclicker.__version__" }
