@@ -17,11 +17,19 @@ from tkinter import messagebox
 from typing import Optional
 
 import customtkinter as ctk
-import pystray
-from PIL import Image
+from PIL import Image, ImageTk
 from pynput import keyboard
 
-from . import paths, region_picker
+try:
+    # pystray picks its backend at import time and raises if none works
+    # (e.g. no X display on Linux). The tray is a convenience, not a
+    # requirement, so the app still starts without it.
+    import pystray
+except Exception:  # noqa: BLE001
+    pystray = None
+
+from . import paths, platform_check, region_picker
+from .ui_fonts import MONO_FONT, UI_FONT
 from .config import AppConfig, Run, Target, create_default_config, load_config, save_config
 from .engine import Engine
 from .run_engine import RunEngine
@@ -52,11 +60,38 @@ TEXT_FAINT = "#6b6b6b"
 BADGE_COLORS = {"template": "#4d8dff", "text": "#c084fc", "ai": ACCENT}
 BADGE_LABELS = {"template": "IMG", "text": "TXT", "ai": "AI"}
 
-FONT_HEADING = ("Segoe UI", 13, "bold")
-FONT_NAME = ("Segoe UI", 13, "bold")
-FONT_BODY = ("Segoe UI", 12)
-FONT_SMALL = ("Segoe UI", 11)
-FONT_MONO = ("Consolas", 11)
+FONT_HEADING = (UI_FONT, 13, "bold")
+FONT_NAME = (UI_FONT, 13, "bold")
+FONT_BODY = (UI_FONT, 12)
+FONT_SMALL = (UI_FONT, 11)
+FONT_MONO = (MONO_FONT, 11)
+
+# pystray must own the main thread on macOS, where Tk already does, so the
+# tray icon is skipped there: the window just minimizes to the Dock instead.
+TRAY_SUPPORTED = pystray is not None and sys.platform != "darwin"
+
+
+def _tray_available() -> bool:
+    """pystray's plain-X11 backend (used when AppIndicator isn't available,
+    e.g. stock GNOME) needs an XEmbed system tray; without one it logs a
+    "Failed to dock icon" traceback on every update. Check for the tray
+    selection owner first and just skip the icon if there isn't one."""
+    if not TRAY_SUPPORTED:
+        return False
+    if not pystray.Icon.__module__.endswith("_xorg"):
+        return True
+    try:
+        from Xlib import X
+        from Xlib import display as xdisplay
+
+        d = xdisplay.Display()
+        try:
+            atom = d.intern_atom(f"_NET_SYSTEM_TRAY_S{d.get_default_screen()}")
+            return d.get_selection_owner(atom) != X.NONE
+        finally:
+            d.close()
+    except Exception:
+        return False
 
 LOG_TAG_COLORS = {
     "error": "#ff7a7a",
@@ -201,7 +236,7 @@ def _make_row(parent, accent_color: str) -> tuple:
 
 def _badge(parent, text: str, color: str) -> ctk.CTkLabel:
     return ctk.CTkLabel(
-        parent, text=text, font=("Segoe UI", 10, "bold"), text_color="#0b0b0b",
+        parent, text=text, font=(UI_FONT, 10, "bold"), text_color="#0b0b0b",
         fg_color=color, corner_radius=5, width=34, height=18,
     )
 
@@ -209,7 +244,7 @@ def _badge(parent, text: str, color: str) -> ctk.CTkLabel:
 def _empty_state(parent, glyph: str, heading: str, subtext: str):
     box = ctk.CTkFrame(parent, fg_color="transparent")
     box.pack(fill="x", pady=36)
-    ctk.CTkLabel(box, text=glyph, font=("Segoe UI", 30), text_color=NEUTRAL_HOVER).pack()
+    ctk.CTkLabel(box, text=glyph, font=(UI_FONT, 30), text_color=NEUTRAL_HOVER).pack()
     ctk.CTkLabel(box, text=heading, font=FONT_HEADING, text_color=TEXT_MUTED).pack(pady=(10, 2))
     ctk.CTkLabel(box, text=subtext, font=FONT_SMALL, text_color=TEXT_FAINT).pack()
 
@@ -344,7 +379,7 @@ class TargetDialog(ctk.CTkToplevel):
                     "  Bad:  \"the blue button\"\n"
                     "  Good: \"the blue 'Continue' button in the bottom-right of the dialog\""
                 ),
-                text_color=TEXT_FAINT, font=("Consolas", 10), justify="left", anchor="w",
+                text_color=TEXT_FAINT, font=(MONO_FONT, 10), justify="left", anchor="w",
             ).grid(row=row, column=0, padx=16, pady=(10, 0), sticky="w")
             row += 1
             ctk.CTkLabel(
@@ -585,7 +620,7 @@ class SettingsDialog(ctk.CTkToplevel):
         frame = ctk.CTkFrame(parent, fg_color="transparent")
         frame.grid(row=row, column=0, padx=16, pady=(2, 0), sticky="w")
         value_label = ctk.CTkLabel(
-            frame, text=current.upper(), width=90, font=("Consolas", 12, "bold"),
+            frame, text=current.upper(), width=90, font=(MONO_FONT, 12, "bold"),
             text_color=ACCENT_BRIGHT, fg_color="#1a1a1a", corner_radius=6,
         )
         value_label.grid(row=0, column=0, padx=(0, 8))
@@ -798,7 +833,12 @@ class ScrAutoClickerApp(ctk.CTk):
         icon_file = os.path.join(paths.bundle_dir(), "assets", "icon.ico")
         if os.path.isfile(icon_file):
             try:
-                self.iconbitmap(icon_file)
+                if sys.platform == "win32":
+                    self.iconbitmap(icon_file)
+                else:
+                    # iconbitmap only takes .ico on Windows; elsewhere use a photo.
+                    self._icon_photo = ImageTk.PhotoImage(Image.open(icon_file).convert("RGBA"))
+                    self.iconphoto(True, self._icon_photo)
             except Exception:
                 pass
 
@@ -809,13 +849,15 @@ class ScrAutoClickerApp(ctk.CTk):
 
         self.engine: Optional[Engine] = None
         self.engine_thread: Optional[threading.Thread] = None
-        self.tray_icon: Optional[pystray.Icon] = None
+        self.tray_icon = None  # pystray.Icon while minimized to the tray
         self.run_engines: dict = {}   # run name -> RunEngine
         self.run_threads: dict = {}   # run name -> threading.Thread
 
         self._log_queue: queue.Queue = queue.Queue()
         _setup_logging(self._log_queue)
         self.log = logging.getLogger("autoclicker.gui")
+        for warning in platform_check.environment_warnings():
+            self.log.warning(warning)
 
         self._build_ui()
         self._refresh_target_list()
@@ -823,7 +865,10 @@ class ScrAutoClickerApp(ctk.CTk):
         self.after(150, self._drain_log_queue)
 
         self._hotkey_listener = keyboard.Listener(on_press=self._on_key_press)
-        self._hotkey_listener.start()
+        try:
+            self._hotkey_listener.start()
+        except Exception:
+            self.log.exception("global hotkeys unavailable; use the Start/Stop buttons or the tray")
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -1198,7 +1243,7 @@ class ScrAutoClickerApp(ctk.CTk):
     # ---------- system tray ----------
 
     def _show_tray_icon(self):
-        if self.tray_icon is not None:
+        if self.tray_icon is not None or not _tray_available():
             return
         menu = pystray.Menu(
             pystray.MenuItem("Show ScrAutoClicker", self._tray_show, default=True),
@@ -1209,11 +1254,23 @@ class ScrAutoClickerApp(ctk.CTk):
         icon = pystray.Icon("scrautoclicker", _tray_image(), "ScrAutoClicker — running", menu)
         self.tray_icon = icon
 
-        def _run(ic: pystray.Icon):
-            ic.run(setup=lambda started: started.notify(
-                "Running in the background. Right-click the tray icon to reopen, pause, or stop.",
-                "ScrAutoClicker",
-            ))
+        def _setup(started):
+            # A custom setup function must make the icon visible itself.
+            started.visible = True
+            if started.HAS_NOTIFICATION:  # not available on Xorg
+                try:
+                    started.notify(
+                        "Running in the background. Right-click the tray icon to reopen, pause, or stop.",
+                        "ScrAutoClicker",
+                    )
+                except Exception:
+                    pass
+
+        def _run(ic):
+            try:
+                ic.run(setup=_setup)
+            except Exception:
+                self.log.exception("tray icon failed; the window stays minimized instead")
 
         threading.Thread(target=_run, args=(icon,), daemon=True).start()
 

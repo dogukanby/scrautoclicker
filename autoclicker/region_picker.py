@@ -1,13 +1,20 @@
 """Fullscreen overlay for drag-selecting a screen rectangle -- used both to
 capture a template image and to set settings.region. Captures a screenshot
 first and displays it as the overlay background, so the picker itself never
-appears in the captured/selected area."""
+appears in the captured/selected area.
+
+On HiDPI displays (macOS Retina) the screenshot has more pixels than the
+screen has coordinates. The overlay shows it scaled down to screen size, the
+returned box is in screen coordinates, and the cropped template keeps full
+pixel resolution so it matches the frames capture.grab() returns."""
 from __future__ import annotations
 
 import tkinter as tk
 
 import mss
 from PIL import Image, ImageTk
+
+from .ui_fonts import UI_FONT
 
 
 def pick_region(root: tk.Misc):
@@ -18,6 +25,10 @@ def pick_region(root: tk.Misc):
         monitor = sct.monitors[1]  # primary monitor, matches capture.grab()'s default
         shot = sct.grab(monitor)
     full_image = Image.frombytes("RGB", shot.size, shot.rgb)
+    scale = shot.width / monitor["width"] if monitor["width"] else 1.0
+    display_image = full_image
+    if scale != 1.0:
+        display_image = full_image.resize((monitor["width"], monitor["height"]), Image.LANCZOS)
 
     result = {}
 
@@ -26,7 +37,7 @@ def pick_region(root: tk.Misc):
     overlay.attributes("-topmost", True)
     overlay.configure(cursor="crosshair")
 
-    photo = ImageTk.PhotoImage(full_image)
+    photo = ImageTk.PhotoImage(display_image)
     canvas = tk.Canvas(overlay, cursor="crosshair", highlightthickness=0)
     canvas.pack(fill="both", expand=True)
     canvas.create_image(0, 0, image=photo, anchor="nw")
@@ -35,7 +46,7 @@ def pick_region(root: tk.Misc):
     canvas.create_text(
         monitor["width"] // 2, 28,
         text="Drag to select an area  •  Esc to cancel",
-        fill="#00ff88", font=("Segoe UI", 15, "bold"),
+        fill="#00ff88", font=(UI_FONT, 15, "bold"),
     )
 
     start = {}
@@ -60,9 +71,10 @@ def pick_region(root: tk.Misc):
         w, h = abs(x1 - x0), abs(y1 - y0)
         overlay.destroy()
         if w >= 3 and h >= 3:
+            crop_box = tuple(int(round(v * scale)) for v in (x, y, x + w, y + h))
             result["box"] = (
                 monitor["left"] + x, monitor["top"] + y, w, h,
-                full_image.crop((x, y, x + w, y + h)),
+                full_image.crop(crop_box),
             )
         root.quit()
 

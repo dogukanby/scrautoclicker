@@ -1,11 +1,11 @@
-# ScrAutoClicker — AI Screen-Reading Autoclicker for Windows
+# ScrAutoClicker — AI Screen-Reading Autoclicker
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
-![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6.svg)
+![Platform: Windows | macOS | Linux (X11)](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20(X11)-0078D6.svg)
 ![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)
 
-ScrAutoClicker is a free, open-source autoclicker for Windows with a desktop
-GUI. It scans your screen on a loop, looks for things you've told it to look
+ScrAutoClicker is a free, open-source autoclicker for Windows, macOS and
+Linux (X11) with a desktop GUI. It scans your screen on a loop, looks for things you've told it to look
 for, and clicks or types when it finds them — using a reference image, exact
 text via OCR, or a plain-English description read by Claude's vision model.
 
@@ -50,6 +50,16 @@ double-click to run. The GUI lets you add/edit/delete targets (including
 drag-selecting template regions on screen), build runs, tune settings, and
 start/pause/stop, all without touching `config.yaml` or a terminal.
 
+On macOS and Linux, run the GUI from source instead (see
+[Platform support](#platform-support) for the one-time setup):
+
+```bash
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+python scrautoclicker_gui.py
+```
+
 The rest of this README documents the underlying engine and `config.yaml`
 format — useful if you're editing the code, running it from the CLI, or want
 to understand exactly what a target/run/action does.
@@ -76,16 +86,60 @@ ScrAutoClicker's `config.yaml` has two top-level concepts:
   currently GUI-only** — the CLI (`main.py`) only starts the target watcher
   described above, not `runs[]`.
 
+## Platform support
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| How to run | `ScrAutoClicker.exe` or from source | from source | from source |
+| Desktop session | any | any | **X11 only** (not Wayland) |
+| Tray icon while running | yes | no, minimizes to the Dock | if the desktop shows tray icons |
+| Extra setup | none | grant permissions (below) | system packages (below) |
+
+**macOS.** Give the app that runs ScrAutoClicker (Terminal, iTerm, your IDE,
+or Python itself) these permissions under System Settings → Privacy &
+Security, then restart it:
+- **Screen Recording** — without it screenshots show only the wallpaper and
+  nothing ever matches.
+- **Accessibility** — needed to move the mouse and click.
+- **Input Monitoring** — needed for the F5/F6/F7 hotkeys. On Mac keyboards
+  you may need to hold Fn for the F-keys.
+
+Retina displays are handled: screenshots are taken at full pixel resolution
+and click positions are converted back to screen points. Templates captured
+on a Retina screen won't match on a non-Retina one (and vice versa), like
+any change in display scaling. Some pynput versions have had crashes with
+global hotkeys on recent macOS releases; if the GUI quits when you press a
+key, use the Start/Stop buttons and the corner failsafe instead and report
+your macOS and Python versions in an issue.
+
+**Linux.** Screen capture (mss) and mouse control (pyautogui) need an X11
+session. On Wayland, capture comes back black and clicks don't reach other
+apps, so log out and pick an Xorg session (e.g. "Ubuntu on Xorg") at the
+login screen. The app logs a warning at startup if it detects Wayland.
+On Debian/Ubuntu:
+
+```bash
+sudo apt install python3-tk python3-venv tesseract-ocr
+```
+
+GNOME hides tray icons unless an AppIndicator extension is enabled; without
+one, the window just minimizes while running.
+
+The GUI picks a font family each OS ships (Segoe UI, Helvetica Neue,
+DejaVu Sans).
+
 ## CLI setup (advanced / development)
 
 ### 1. Install Tesseract OCR (only needed if you use `match: text` targets)
 
 Template- and AI-only configs don't need this at all.
 
-- Download the Windows installer from the UB-Mannheim build:
+- **macOS:** `brew install tesseract`
+- **Linux:** `sudo apt install tesseract-ocr` (or your distro's package)
+- **Windows:** download the installer from the UB-Mannheim build:
   https://github.com/UB-Mannheim/tesseract/wiki
-- Install it (default path is usually `C:\Program Files\Tesseract-OCR\tesseract.exe`).
-- If it's not on your PATH, add this near the top of `main.py`:
+  and install it (default path is usually `C:\Program Files\Tesseract-OCR\tesseract.exe`).
+  If it's not on your PATH, add this near the top of `main.py`:
   ```python
   import pytesseract
   pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
@@ -99,6 +153,8 @@ venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
+On macOS/Linux, activate with `source venv/bin/activate` instead.
+
 `requirements.txt` covers the GUI and CLI both (OpenCV, Tesseract binding,
 `customtkinter`, `anthropic`, `pystray`, etc). Use `requirements-build.txt`
 instead if you also want PyInstaller to build the exe.
@@ -108,8 +164,8 @@ instead if you also want PyInstaller to build the exe.
 For any `match: template` target, save a small, tightly-cropped screenshot of
 just the button/icon (no surrounding UI chrome — the tighter the crop, the
 more reliable the match) into `templates/`, e.g. `templates/example_ok_button.png`.
-The Windows Snipping Tool (`Win+Shift+S`) works fine for this, or use the
-GUI's drag-to-select capture instead.
+The Windows Snipping Tool (`Win+Shift+S`) or macOS `Cmd+Shift+4` work fine
+for this, or use the GUI's drag-to-select capture instead.
 
 ### 4. Edit `config.yaml`
 
@@ -260,7 +316,7 @@ scrautoclicker/
   autoclicker/
     config.py              # loads/saves/validates config.yaml (Settings/Target/Run)
     paths.py                # exe-relative path resolution (config/templates/logs)
-    capture.py                # mss screen capture
+    capture.py                # mss screen capture + frame-to-screen coordinate mapping (HiDPI)
     matcher.py                 # OpenCV template match + Tesseract OCR search
     ai_matcher.py                # Claude vision match ("match: ai" targets)
     region_picker.py               # drag-to-select screen region overlay (GUI)
@@ -268,6 +324,8 @@ scrautoclicker/
     engine.py                         # the scan -> match -> act loop for targets
     run_engine.py                      # the sequential step -> act -> loop executor for runs
     gui.py                              # CustomTkinter desktop frontend
+    ui_fonts.py                          # per-OS font families
+    platform_check.py                     # startup warnings (Wayland, macOS permissions)
 ```
 
 ## License

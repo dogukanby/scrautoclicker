@@ -17,6 +17,7 @@ from typing import Optional
 import cv2
 import numpy as np
 
+from .capture import to_screen
 from .matcher import MatchResult
 
 logger = logging.getLogger("autoclicker.ai_matcher")
@@ -102,6 +103,7 @@ def find_ai(
     if confidence < min_confidence:
         return None
 
-    x = int(data["x"] / scale) + offset[0]
-    y = int(data["y"] / scale) + offset[1]
+    # scale is this module's downscale (sent image -> frame); to_screen then
+    # maps frame pixels to screen coordinates (Retina etc.).
+    x, y = to_screen(offset, data["x"] / scale, data["y"] / scale)
     return MatchResult(x=x, y=y, score=confidence, label=instruction)

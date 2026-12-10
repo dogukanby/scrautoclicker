@@ -33,7 +33,7 @@ import sys
 import yaml
 from pynput import keyboard
 
-from autoclicker import paths
+from autoclicker import paths, platform_check
 from autoclicker.config import load_config
 from autoclicker.engine import Engine
 
@@ -113,6 +113,8 @@ def main():
 
     setup_logging()
     log = logging.getLogger("autoclicker.main")
+    for warning in platform_check.environment_warnings():
+        log.warning(warning)
 
     if not config.settings.dry_run:
         log.warning(
