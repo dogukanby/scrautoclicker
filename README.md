@@ -206,12 +206,14 @@ Template- and AI-only configs don't need this at all.
 - **Linux:** `sudo apt install tesseract-ocr` (or your distro's package)
 - **Windows:** download the installer from the UB-Mannheim build:
   https://github.com/UB-Mannheim/tesseract/wiki
-  and install it (default path is usually `C:\Program Files\Tesseract-OCR\tesseract.exe`).
-  If it's not on your PATH, add this near the top of `main.py`:
-  ```python
-  import pytesseract
-  pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
-  ```
+  and install it with the default options.
+
+ScrAutoClicker finds Tesseract on its own: first `TESSERACT_CMD` if you set it,
+then `tesseract` on your PATH, then the usual install folders
+(`C:\Program Files\Tesseract-OCR`, `%LOCALAPPDATA%\Programs\Tesseract-OCR`,
+`/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`). So the Windows installer
+works without adding it to PATH. If you installed it somewhere else, set
+`TESSERACT_CMD` to the full path of `tesseract.exe`.
 
 ### 2. Install Python dependencies
 
