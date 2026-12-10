@@ -8,6 +8,8 @@ from typing import Optional
 import cv2
 import numpy as np
 
+from .capture import to_screen
+
 logger = logging.getLogger("autoclicker.matcher")
 
 # Cache loaded template images so we don't hit disk every scan cycle.
@@ -45,9 +47,8 @@ def find_template(frame: np.ndarray, offset: tuple, template_path: str, threshol
     if max_val < threshold:
         return None
 
-    center_x = max_loc[0] + tw // 2
-    center_y = max_loc[1] + th // 2
-    return MatchResult(x=offset[0] + center_x, y=offset[1] + center_y, score=float(max_val), label=template_path)
+    x, y = to_screen(offset, max_loc[0] + tw // 2, max_loc[1] + th // 2)
+    return MatchResult(x=x, y=y, score=float(max_val), label=template_path)
 
 
 def find_text(frame: np.ndarray, offset: tuple, text: str, case_sensitive: bool) -> Optional[MatchResult]:
@@ -83,12 +84,8 @@ def find_text(frame: np.ndarray, offset: tuple, text: str, case_sensitive: bool)
         haystack = line_text if case_sensitive else line_text.lower()
         if needle in haystack:
             x0, y0, x1, y1 = box_union(indices)
-            return MatchResult(
-                x=offset[0] + (x0 + x1) // 2,
-                y=offset[1] + (y0 + y1) // 2,
-                score=1.0,
-                label=line_text,
-            )
+            x, y = to_screen(offset, (x0 + x1) // 2, (y0 + y1) // 2)
+            return MatchResult(x=x, y=y, score=1.0, label=line_text)
 
     # Pass 2: single-word fallback.
     for indices in lines.values():
@@ -98,10 +95,6 @@ def find_text(frame: np.ndarray, offset: tuple, text: str, case_sensitive: bool)
             if needle in haystack:
                 x, y, w, h = data["left"][i], data["top"][i], data["width"][i], data["height"][i]
                 conf = float(data.get("conf", ["-1"] * n)[i] or -1)
-                return MatchResult(
-                    x=offset[0] + x + w // 2,
-                    y=offset[1] + y + h // 2,
-                    score=max(conf, 0) / 100.0,
-                    label=word,
-                )
+                sx, sy = to_screen(offset, x + w // 2, y + h // 2)
+                return MatchResult(x=sx, y=sy, score=max(conf, 0) / 100.0, label=word)
     return None
