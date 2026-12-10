@@ -187,8 +187,10 @@ targets need Tesseract OCR installed separately (it's a free, separate
 program, not part of ScrAutoClicker):
 - Download from the UB-Mannheim build:
   `https://github.com/UB-Mannheim/tesseract/wiki`
-- Install it (default path is usually
-  `C:\Program Files\Tesseract-OCR\tesseract.exe`).
+- Install it with the default options. ScrAutoClicker finds it in its
+  default folder (`C:\Program Files\Tesseract-OCR`) by itself. If you
+  picked a different folder, either reinstall to the default one or set a
+  `TESSERACT_CMD` environment variable to the full path of `tesseract.exe`.
 - Template and AI targets don't need this at all.
 
 **A template target stopped matching after it used to work.** The most
