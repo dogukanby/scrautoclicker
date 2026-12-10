@@ -51,6 +51,14 @@ def find_template(frame: np.ndarray, offset: tuple, template_path: str, threshol
     return MatchResult(x=x, y=y, score=float(max_val), label=template_path)
 
 
+# Tesseract's default page segmentation (psm 3) expects document-like
+# paragraphs and regularly skips short, isolated UI labels ("Name", "OK") on a
+# busy screen. Sparse-text mode (psm 11) finds those, so it runs as a second
+# pass when the first finds nothing -- matches the first pass already found
+# stay exactly the same.
+_OCR_PASSES = ("", "--psm 11")
+
+
 def find_text(frame: np.ndarray, offset: tuple, text: str, case_sensitive: bool) -> Optional[MatchResult]:
     """OCR the frame and look for the first line/word whose text contains `text`.
 
@@ -60,7 +68,15 @@ def find_text(frame: np.ndarray, offset: tuple, text: str, case_sensitive: bool)
     import pytesseract  # imported lazily so template-only configs don't need Tesseract installed
 
     needle = text if case_sensitive else text.lower()
-    data = pytesseract.image_to_data(frame, output_type=pytesseract.Output.DICT)
+    for ocr_config in _OCR_PASSES:
+        data = pytesseract.image_to_data(frame, config=ocr_config, output_type=pytesseract.Output.DICT)
+        result = _search_ocr_data(data, offset, needle, case_sensitive)
+        if result is not None:
+            return result
+    return None
+
+
+def _search_ocr_data(data: dict, offset: tuple, needle: str, case_sensitive: bool) -> Optional[MatchResult]:
     n = len(data.get("text", []))
 
     lines: dict = {}  # (block, par, line) -> list of word indices

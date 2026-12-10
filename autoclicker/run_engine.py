@@ -12,8 +12,9 @@ import logging
 import threading
 import time
 
-from . import actions, ai_matcher, capture, matcher
+from . import actions, capture
 from .config import AppConfig, Run, Target
+from .finder import find_target
 
 logger = logging.getLogger("autoclicker.run_engine")
 
@@ -52,15 +53,7 @@ class RunEngine:
 
             frame, offset = capture.grab(settings.region)
             try:
-                if target.match == "template":
-                    result = matcher.find_template(frame, offset, target.template, settings.confidence_threshold)
-                elif target.match == "text":
-                    result = matcher.find_text(frame, offset, target.text, target.case_sensitive)
-                else:  # "ai"
-                    result = ai_matcher.find_ai(
-                        frame, offset, target.instruction, settings.anthropic_api_key, settings.ai_model,
-                        min_confidence=settings.ai_confidence_threshold,
-                    )
+                result = find_target(frame, offset, target, settings)
             except Exception:
                 logger.exception("run '%s': matcher failed for step '%s'", self.run.name, target.name)
                 result = None

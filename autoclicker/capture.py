@@ -16,6 +16,13 @@ import mss
 import numpy as np
 
 
+def open_mss():
+    """mss 10 renamed the entry point to mss.MSS (mss.mss still works, with a
+    deprecation warning); use whichever this version has."""
+    factory = getattr(mss, "MSS", None) or mss.mss
+    return factory()
+
+
 def grab(region: Optional[list] = None):
     """Capture the screen (or a region) and return (frame, offset).
 
@@ -25,7 +32,7 @@ def grab(region: Optional[list] = None):
         a Retina display). Pass it to to_screen() to map frame pixels back.
     region: optional [x, y, width, height] in screen coordinates. None = primary monitor.
     """
-    with mss.mss() as sct:
+    with open_mss() as sct:
         if region is None:
             monitor = sct.monitors[1]  # index 0 is "all monitors combined"
         else:

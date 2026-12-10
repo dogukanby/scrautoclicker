@@ -17,3 +17,6 @@ venv/
 # OS/editor cruft
 Thumbs.db
 .DS_Store
+
+# Packaging build output
+*.egg-info/

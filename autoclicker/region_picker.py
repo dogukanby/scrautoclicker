@@ -17,11 +17,16 @@ from PIL import Image, ImageTk
 from .ui_fonts import UI_FONT
 
 
+def open_mss():
+    factory = getattr(mss, "MSS", None) or mss.mss  # mss 10 renamed mss.mss to mss.MSS
+    return factory()
+
+
 def pick_region(root: tk.Misc):
     """Opens the overlay and returns (x, y, w, h, cropped_image) in absolute
     screen coordinates, or None if the user cancelled (Esc / too-small drag).
     `cropped_image` is a PIL.Image of just the selected area."""
-    with mss.mss() as sct:
+    with open_mss() as sct:
         monitor = sct.monitors[1]  # primary monitor, matches capture.grab()'s default
         shot = sct.grab(monitor)
     full_image = Image.frombytes("RGB", shot.size, shot.rgb)
