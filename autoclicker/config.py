@@ -25,11 +25,39 @@ class Settings:
     ai_confidence_threshold: float = 0.6  # ai matches below this confidence (0-1) are ignored
 
 
+MATCH_TYPES = ("template", "text", "ai", "color")
+ACTION_TYPES = ("click", "double_click", "right_click", "type", "key")
+
+# Sizes tried when a template target asks for "auto" scales: covers a UI or
+# game zoom from roughly 60% to 160% of the size the template was cut at.
+AUTO_SCALES = (0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.25, 1.4, 1.6)
+
+
+def parse_hex_color(value: str) -> tuple:
+    """'#ff8800', 'ff8800' or '#f80' -> (r, g, b)."""
+    text = str(value).strip().lstrip("#")
+    if len(text) == 3:
+        text = "".join(ch * 2 for ch in text)
+    if len(text) != 6:
+        raise ValueError(f"not a hex color: {value!r} (use #rrggbb)")
+    try:
+        return tuple(int(text[i:i + 2], 16) for i in (0, 2, 4))
+    except ValueError:
+        raise ValueError(f"not a hex color: {value!r} (use #rrggbb)") from None
+
+
+def normalize_keys(keys) -> list:
+    """'ctrl+s' or ['ctrl', 's'] -> ['ctrl', 's']."""
+    if isinstance(keys, str):
+        keys = keys.split("+") if len(keys) > 1 else [keys]
+    return [str(k).strip().lower() for k in keys if str(k).strip()]
+
+
 @dataclass
 class Target:
     name: str
-    match: str  # "template", "text", or "ai"
-    action: str  # "click", "double_click", "right_click", "type"
+    match: str  # "template", "text", "ai" or "color"
+    action: str  # "click", "double_click", "right_click", "type" or "key"
     template: Optional[str] = None
     text: Optional[str] = None
     instruction: Optional[str] = None  # for match="ai": plain-language description of what to find
@@ -40,18 +68,58 @@ class Target:
     press_enter_after: bool = False
     once: bool = False
     enabled: bool = True
+    scales: Optional[list] = None  # template: sizes to try, e.g. [0.8, 1.0, 1.2]; None = 1.0 only
+    color: Optional[str] = None  # match=color: "#rrggbb" to look for
+    tolerance: int = 30  # match=color: allowed difference per RGB channel (0-255)
+    min_area: int = 20  # match=color: ignore patches smaller than this many pixels
+    region: Optional[list] = None  # [x, y, width, height]: only search here (overrides settings.region)
+    all_matches: bool = False  # act on every match each scan instead of only the best one
+    keys: Optional[list] = None  # action=key: e.g. ["e"] or ["ctrl", "s"]
+    hold: float = 0.0  # action=key: seconds to hold the key(s) down; 0 = a normal press
 
     def __post_init__(self):
-        if self.match not in ("template", "text", "ai"):
-            raise ValueError(f"target '{self.name}': match must be 'template', 'text', or 'ai', got {self.match!r}")
+        if self.match not in MATCH_TYPES:
+            raise ValueError(
+                f"target '{self.name}': match must be 'template', 'text', 'ai' or 'color', got {self.match!r}"
+            )
         if self.match == "template" and not self.template:
             raise ValueError(f"target '{self.name}': match=template requires a 'template' path")
         if self.match == "text" and not self.text:
             raise ValueError(f"target '{self.name}': match=text requires a 'text' string")
         if self.match == "ai" and not self.instruction:
             raise ValueError(f"target '{self.name}': match=ai requires an 'instruction' string")
-        if self.action not in ("click", "double_click", "right_click", "type"):
+        if self.match == "color":
+            if not self.color:
+                raise ValueError(f"target '{self.name}': match=color requires a 'color' like '#ff0000'")
+            r, g, b = parse_hex_color(self.color)
+            self.color = f"#{r:02x}{g:02x}{b:02x}"
+            if not 0 <= int(self.tolerance) <= 255:
+                raise ValueError(f"target '{self.name}': tolerance must be between 0 and 255")
+            if int(self.min_area) < 1:
+                raise ValueError(f"target '{self.name}': min_area must be at least 1")
+        if self.action not in ACTION_TYPES:
             raise ValueError(f"target '{self.name}': unsupported action {self.action!r}")
+        if self.action == "key":
+            self.keys = normalize_keys(self.keys or [])
+            if not self.keys:
+                raise ValueError(f"target '{self.name}': action=key requires 'keys', e.g. ['e'] or 'ctrl+s'")
+            if float(self.hold) < 0:
+                raise ValueError(f"target '{self.name}': hold can't be negative")
+        if self.scales is not None:
+            if self.scales == "auto":
+                self.scales = list(AUTO_SCALES)
+            try:
+                self.scales = [float(s) for s in self.scales]
+            except (TypeError, ValueError):
+                raise ValueError(f"target '{self.name}': scales must be a list of numbers or 'auto'") from None
+            if not self.scales or any(s <= 0 for s in self.scales):
+                raise ValueError(f"target '{self.name}': scales must be positive numbers")
+        if self.region is not None:
+            if len(self.region) != 4 or int(self.region[2]) <= 0 or int(self.region[3]) <= 0:
+                raise ValueError(f"target '{self.name}': region must be [x, y, width, height]")
+            self.region = [int(v) for v in self.region]
+        if self.all_matches and self.match == "ai":
+            raise ValueError(f"target '{self.name}': all_matches isn't available for match=ai (it finds one thing)")
 
 
 @dataclass
@@ -121,8 +189,19 @@ def _target_to_raw(target: Target, base_dir: str) -> dict:
     elif target.match == "text":
         raw["text"] = target.text
         raw["case_sensitive"] = target.case_sensitive
+    elif target.match == "color":
+        raw["color"] = target.color
+        raw["tolerance"] = int(target.tolerance)
+        raw["min_area"] = int(target.min_area)
     else:  # "ai"
         raw["instruction"] = target.instruction
+
+    if target.match == "template" and target.scales:
+        raw["scales"] = [float(s) for s in target.scales]
+    if target.region:
+        raw["region"] = [int(v) for v in target.region]
+    if target.all_matches:
+        raw["all_matches"] = True
 
     if target.action in ("click", "double_click", "right_click"):
         raw["button"] = target.button
@@ -132,6 +211,10 @@ def _target_to_raw(target: Target, base_dir: str) -> dict:
         raw["text"] = target.type_text
         if target.press_enter_after:
             raw["press_enter_after"] = True
+    elif target.action == "key":
+        raw["keys"] = list(target.keys or [])
+        if target.hold:
+            raw["hold"] = float(target.hold)
 
     if target.once:
         raw["once"] = True

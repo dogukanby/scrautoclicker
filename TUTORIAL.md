@@ -89,6 +89,13 @@ level, same screen resolution).
 5. Choose an **Action** — usually `click`.
 6. Click **Save**.
 
+**For games:** a captured box includes whatever was behind the object, so
+a coin captured on grass won't match on sand. Instead, cut the object out
+as a **PNG with a transparent background** (erase the background in any
+image editor) and pick it with **Browse Image…**: only the visible part is
+compared. If the game's camera zooms in and out, tick **Also find it
+bigger or smaller** (it's slower, so pair it with an area, see below).
+
 ## 6. Adding a Text Target (match words)
 
 Good for: buttons whose *position* moves around but whose *label* stays the
@@ -132,6 +139,35 @@ match types. If you have several AI targets, or want it more responsive,
 you can lower that interval — just know it directly increases how many API
 calls (and how much money) you spend per minute. Watch the log the first
 few times to get a feel for it.
+
+## 7b. Adding a Color Target (match a color)
+
+Good for: health and mana bars, markers on a minimap, an item that glows
+when it's ready.
+
+1. Click **+ Color Target** and name it.
+2. Click **Pick From Screen…** and drag a box over the color you want; the
+   dialog fills in its value (or type one, like `#d01e1e`).
+3. **Tolerance** is how close a color has to be (higher = looser), and
+   **Smallest patch** ignores specks smaller than that many pixels.
+4. Under **Where to look**, click **Pick Area…** and drag a box around the
+   spot to watch, e.g. just the health bar. Without an area, the biggest
+   patch of that color anywhere on screen counts.
+5. Choose an action and save.
+
+## 7c. Options every target has
+
+- **Where to look → Pick Area…** — search only that part of the screen for
+  this target. Faster, and it can't match the same thing somewhere else.
+- **Act on every match** — click every coin on screen in one go instead of
+  only the best-looking one.
+- **Action: key** — press a key instead of clicking, e.g. `1` for a potion,
+  `space`, `f5` or `ctrl+s`. **Hold for** keeps it pressed that many seconds
+  (e.g. `w` for 2 seconds to walk). Keys go to whichever window is active,
+  so keep the game focused.
+
+Example: a Color Target on the health bar with action `key` → `1` presses
+your potion key whenever the bar turns red.
 
 ## 8. Running it
 
@@ -206,6 +242,11 @@ Anthropic console.
 **AI targets feel slow or expensive.** That's expected — see the cost note
 in step 7. Use template or text targets wherever they'll work; save AI
 targets for things that genuinely need judgment.
+
+**The game shows a black screen to the app, or ignores clicks/keys.**
+Switch the game to **borderless windowed** mode; in exclusive fullscreen
+many games hand screen capture a black image. Some DirectX games also ignore
+the kind of mouse and keyboard events the app sends.
 
 **Nothing happens even in dry run.** Check the log for `matcher failed`
 lines, and make sure the app you're targeting is actually visible on

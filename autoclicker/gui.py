@@ -13,7 +13,7 @@ import re
 import sys
 import threading
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import filedialog, messagebox
 from typing import Optional
 
 import customtkinter as ctk
@@ -30,15 +30,18 @@ except Exception:  # noqa: BLE001
 
 from . import paths, platform_check, region_picker
 from .ui_fonts import MONO_FONT, UI_FONT
-from .config import AppConfig, Run, Target, create_default_config, load_config, save_config
+from .config import (
+    AUTO_SCALES, AppConfig, Run, Target, create_default_config, load_config, normalize_keys, parse_hex_color, save_config,
+)
 from .engine import Engine
 from .run_engine import RunEngine
 
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("green")
 
-ACTIONS_ALL = ["click", "double_click", "right_click", "type"]
-ACTIONS_NO_TYPE = ["click", "double_click", "right_click"]
+ACTIONS_ALL = ["click", "double_click", "right_click", "type", "key"]
+ACTIONS_NO_TYPE = ["click", "double_click", "right_click", "key"]
+CLICK_ACTIONS = ("click", "double_click", "right_click")
 BUTTONS = ["left", "right", "middle"]
 AI_MODELS = ["claude-opus-4-8", "claude-sonnet-5", "claude-haiku-4-5"]
 
@@ -57,8 +60,8 @@ SURFACE = "#242424"
 TEXT_MUTED = "#9a9a9a"
 TEXT_FAINT = "#6b6b6b"
 
-BADGE_COLORS = {"template": "#4d8dff", "text": "#c084fc", "ai": ACCENT}
-BADGE_LABELS = {"template": "IMG", "text": "TXT", "ai": "AI"}
+BADGE_COLORS = {"template": "#4d8dff", "text": "#c084fc", "ai": ACCENT, "color": "#f59e0b"}
+BADGE_LABELS = {"template": "IMG", "text": "TXT", "ai": "AI", "color": "CLR"}
 
 FONT_HEADING = (UI_FONT, 13, "bold")
 FONT_NAME = (UI_FONT, 13, "bold")
@@ -283,11 +286,12 @@ class TargetDialog(ctk.CTkToplevel):
         self.match_type = match_type
         self.on_save = on_save
         self.existing = existing
-        self.captured_image = None  # PIL.Image, set when a new template crop is taken
+        self.captured_image = None  # PIL.Image, set when a new template crop is taken or a file is chosen
+        self._region = list(existing.region) if existing and existing.region else None
 
-        title = {"template": "Template Target", "text": "Text Target", "ai": "AI Target"}[match_type]
+        title = {"template": "Template Target", "text": "Text Target", "ai": "AI Target", "color": "Color Target"}[match_type]
         self.title(("Edit " if existing else "Add ") + title)
-        self.geometry("480x620")
+        self.geometry("480x700")
         self.minsize(420, 340)
 
         ctk.CTkFrame(self, height=4, fg_color=BADGE_COLORS[match_type], corner_radius=0).pack(fill="x", side="top")
@@ -328,10 +332,58 @@ class TargetDialog(ctk.CTkToplevel):
             if existing and existing.template and os.path.isfile(existing.template):
                 from PIL import Image
                 self._set_preview(Image.open(existing.template))
-            ctk.CTkButton(body, text="Capture Region…", command=self._capture_template).grid(
-                row=row, column=0, padx=16, pady=(6, 0), sticky="w"
-            )
+            image_buttons = ctk.CTkFrame(body, fg_color="transparent")
+            image_buttons.grid(row=row, column=0, padx=16, pady=(6, 0), sticky="w")
+            ctk.CTkButton(image_buttons, text="Capture Region…", command=self._capture_template).pack(side="left")
+            ctk.CTkButton(image_buttons, text="Browse Image…", fg_color=NEUTRAL, hover_color=NEUTRAL_HOVER,
+                          command=self._browse_template).pack(side="left", padx=(8, 0))
             row += 1
+            ctk.CTkLabel(
+                body,
+                text=("Tip: for game sprites that move over a changing background, use a PNG with a "
+                      "transparent background (Browse Image…). Only the visible part is compared."),
+                text_color=TEXT_MUTED, font=FONT_SMALL, justify="left", anchor="w", wraplength=380,
+            ).grid(row=row, column=0, padx=16, pady=(6, 0), sticky="w")
+            row += 1
+            self.multiscale_chk = ctk.CTkCheckBox(body, text="Also find it bigger or smaller (60%–160%, slower)")
+            if existing and existing.scales:
+                self.multiscale_chk.select()
+            self.multiscale_chk.grid(row=row, column=0, padx=16, pady=(8, 0), sticky="w")
+            row += 1
+
+        elif match_type == "color":
+            ctk.CTkLabel(body, text="Color to find").grid(row=row, column=0, sticky="w", **pad)
+            row += 1
+            color_row = ctk.CTkFrame(body, fg_color="transparent")
+            color_row.grid(row=row, column=0, padx=16, pady=(2, 0), sticky="w")
+            self.color_entry = ctk.CTkEntry(color_row, width=120, placeholder_text="#ff0000")
+            self.color_entry.pack(side="left")
+            self.color_entry.bind("<KeyRelease>", lambda _e: self._update_swatch())
+            self.color_swatch = ctk.CTkLabel(color_row, text="", width=34, height=28, corner_radius=6, fg_color=NEUTRAL)
+            self.color_swatch.pack(side="left", padx=(8, 0))
+            ctk.CTkButton(color_row, text="Pick From Screen…", command=self._pick_color).pack(side="left", padx=(8, 0))
+            if existing and existing.color:
+                self.color_entry.insert(0, existing.color)
+            row += 1
+            tuning = ctk.CTkFrame(body, fg_color="transparent")
+            tuning.grid(row=row, column=0, padx=16, pady=(8, 0), sticky="w")
+            ctk.CTkLabel(tuning, text="Tolerance (0-255)").grid(row=0, column=0, sticky="w")
+            ctk.CTkLabel(tuning, text="Smallest patch (pixels)").grid(row=0, column=1, sticky="w", padx=(16, 0))
+            self.tolerance_entry = ctk.CTkEntry(tuning, width=120)
+            self.tolerance_entry.grid(row=1, column=0, sticky="w")
+            self.min_area_entry = ctk.CTkEntry(tuning, width=120)
+            self.min_area_entry.grid(row=1, column=1, sticky="w", padx=(16, 0))
+            self.tolerance_entry.insert(0, str(existing.tolerance if existing else 30))
+            self.min_area_entry.insert(0, str(existing.min_area if existing else 20))
+            row += 1
+            ctk.CTkLabel(
+                body,
+                text=("Finds patches of this color, biggest first: health or mana bars, markers, "
+                      "highlighted items. Use \"Where to look\" below to watch one exact spot."),
+                text_color=TEXT_MUTED, font=FONT_SMALL, justify="left", anchor="w", wraplength=380,
+            ).grid(row=row, column=0, padx=16, pady=(6, 0), sticky="w")
+            row += 1
+            self._update_swatch()
 
         elif match_type == "text":
             ctk.CTkLabel(body, text="Text to find on screen").grid(row=row, column=0, sticky="w", **pad)
@@ -388,6 +440,24 @@ class TargetDialog(ctk.CTkToplevel):
             ).grid(row=row, column=0, padx=16, pady=(10, 0), sticky="w")
             row += 1
 
+        _section_header(body, "Where to look", row)
+        row += 2
+        area_row = ctk.CTkFrame(body, fg_color="transparent")
+        area_row.grid(row=row, column=0, padx=16, pady=(2, 0), sticky="w")
+        self.region_label = ctk.CTkLabel(area_row, text="", width=170, anchor="w")
+        self.region_label.pack(side="left")
+        ctk.CTkButton(area_row, text="Pick Area…", width=100, command=self._pick_area).pack(side="left", padx=(8, 0))
+        ctk.CTkButton(area_row, text="Clear", width=70, fg_color=NEUTRAL, hover_color=NEUTRAL_HOVER,
+                      command=self._clear_area).pack(side="left", padx=(8, 0))
+        self._update_region_label()
+        row += 1
+        if match_type != "ai":
+            self.all_matches_chk = ctk.CTkCheckBox(body, text="Act on every match, not just the best one")
+            if existing and existing.all_matches:
+                self.all_matches_chk.select()
+            self.all_matches_chk.grid(row=row, column=0, padx=16, pady=(8, 0), sticky="w")
+            row += 1
+
         _section_header(body, "What to do", row)
         row += 2
         ctk.CTkLabel(body, text="Action").grid(row=row, column=0, sticky="w", **pad)
@@ -399,11 +469,29 @@ class TargetDialog(ctk.CTkToplevel):
             self.action_menu.set(existing.action)
         row += 1
 
-        ctk.CTkLabel(body, text="Mouse button (for click actions)").grid(row=row, column=0, sticky="w", **pad)
-        row += 1
-        self.button_menu = ctk.CTkOptionMenu(body, values=BUTTONS, width=200)
+        self.button_frame = ctk.CTkFrame(body, fg_color="transparent")
+        self.button_frame.grid(row=row, column=0, padx=16, pady=(10, 0), sticky="w")
+        ctk.CTkLabel(self.button_frame, text="Mouse button").grid(row=0, column=0, sticky="w")
+        self.button_menu = ctk.CTkOptionMenu(self.button_frame, values=BUTTONS, width=200)
         self.button_menu.set(existing.button if existing else "left")
-        self.button_menu.grid(row=row, column=0, padx=16, pady=(2, 0), sticky="w")
+        self.button_menu.grid(row=1, column=0, pady=(2, 0), sticky="w")
+        row += 1
+
+        self.key_frame = ctk.CTkFrame(body, fg_color="transparent")
+        self.key_frame.grid(row=row, column=0, padx=16, pady=(10, 0), sticky="w")
+        ctk.CTkLabel(self.key_frame, text="Key(s) to press — e.g. e, space, f5, ctrl+s").grid(row=0, column=0, sticky="w")
+        self.keys_entry = ctk.CTkEntry(self.key_frame, width=380)
+        self.keys_entry.grid(row=1, column=0, sticky="w", pady=(2, 0))
+        if existing and existing.keys:
+            self.keys_entry.insert(0, "+".join(existing.keys))
+        ctk.CTkLabel(self.key_frame, text="Hold for (seconds, 0 = just press)").grid(row=2, column=0, sticky="w", pady=(8, 0))
+        self.hold_entry = ctk.CTkEntry(self.key_frame, width=120)
+        self.hold_entry.grid(row=3, column=0, sticky="w", pady=(2, 0))
+        self.hold_entry.insert(0, f"{existing.hold:g}" if existing else "0")
+        ctk.CTkLabel(
+            self.key_frame, text="Keys go to the window in focus; the match decides when they're pressed.",
+            text_color=TEXT_MUTED, font=FONT_SMALL, justify="left", anchor="w", wraplength=380,
+        ).grid(row=4, column=0, sticky="w", pady=(6, 0))
         row += 1
 
         self.type_frame = ctk.CTkFrame(body, fg_color="transparent")
@@ -429,10 +517,74 @@ class TargetDialog(ctk.CTkToplevel):
         _bring_to_front(self)
 
     def _on_action_change(self, action: str):
-        if action == "type":
-            self.type_frame.grid()
+        for frame, show in ((self.type_frame, action == "type"), (self.key_frame, action == "key"),
+                            (self.button_frame, action in CLICK_ACTIONS)):
+            if show:
+                frame.grid()
+            else:
+                frame.grid_remove()
+
+    def _browse_template(self):
+        path = filedialog.askopenfilename(
+            parent=self, title="Choose a template image",
+            filetypes=[("Images", "*.png *.jpg *.jpeg *.bmp"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        from PIL import Image
+        try:
+            image = Image.open(path)
+            image.load()
+        except Exception as exc:
+            self.error_label.configure(text=f"Couldn't open that image: {exc}")
+            return
+        has_alpha = image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info)
+        self.captured_image = image.convert("RGBA" if has_alpha else "RGB")
+        self._set_preview(self.captured_image)
+
+    def _pick_color(self):
+        self.withdraw()
+        try:
+            box = region_picker.pick_region(self.master_app)
+        finally:
+            self.deiconify()
+        if box is None:
+            return
+        import numpy as np
+        pixels = np.asarray(box[4].convert("RGB")).reshape(-1, 3)
+        r, g, b = (int(v) for v in np.median(pixels, axis=0))
+        self.color_entry.delete(0, "end")
+        self.color_entry.insert(0, f"#{r:02x}{g:02x}{b:02x}")
+        self._update_swatch()
+
+    def _update_swatch(self):
+        try:
+            r, g, b = parse_hex_color(self.color_entry.get())
+            self.color_swatch.configure(fg_color=f"#{r:02x}{g:02x}{b:02x}")
+        except ValueError:
+            self.color_swatch.configure(fg_color=NEUTRAL)
+
+    def _pick_area(self):
+        self.withdraw()
+        try:
+            box = region_picker.pick_region(self.master_app)
+        finally:
+            self.deiconify()
+        if box is None:
+            return
+        self._region = [int(v) for v in box[:4]]
+        self._update_region_label()
+
+    def _clear_area(self):
+        self._region = None
+        self._update_region_label()
+
+    def _update_region_label(self):
+        if self._region:
+            x, y, w, h = self._region
+            self.region_label.configure(text=f"Area {w}×{h} at ({x}, {y})")
         else:
-            self.type_frame.grid_remove()
+            self.region_label.configure(text="Whole screen (or Settings area)")
 
     def _set_preview(self, image):
         w, h = image.size
@@ -463,7 +615,9 @@ class TargetDialog(ctk.CTkToplevel):
         button = self.button_menu.get()
         once = bool(self.once_chk.get())
 
-        kwargs = dict(name=name, match=self.match_type, action=action, button=button, once=once)
+        kwargs = dict(name=name, match=self.match_type, action=action, button=button, once=once, region=self._region)
+        if self.match_type != "ai":
+            kwargs["all_matches"] = bool(self.all_matches_chk.get())
 
         if self.match_type == "template":
             template_path = self.existing.template if self.existing else None
@@ -476,6 +630,17 @@ class TargetDialog(ctk.CTkToplevel):
                 self.error_label.configure(text="Capture a reference image first.")
                 return
             kwargs["template"] = template_path
+            if self.multiscale_chk.get():
+                kwargs["scales"] = list(AUTO_SCALES)
+
+        elif self.match_type == "color":
+            try:
+                kwargs["color"] = self.color_entry.get().strip()
+                kwargs["tolerance"] = int(self.tolerance_entry.get().strip() or 30)
+                kwargs["min_area"] = int(self.min_area_entry.get().strip() or 20)
+            except ValueError:
+                self.error_label.configure(text="Tolerance and smallest patch must be whole numbers.")
+                return
 
         elif self.match_type == "text":
             text = self.text_entry.get().strip()
@@ -495,6 +660,21 @@ class TargetDialog(ctk.CTkToplevel):
         if action == "type":
             kwargs["type_text"] = self.type_text_entry.get()
             kwargs["press_enter_after"] = bool(self.press_enter_chk.get())
+        elif action == "key":
+            keys = normalize_keys(self.keys_entry.get())
+            from . import actions
+            unknown = actions.invalid_keys(keys)
+            if not keys or unknown:
+                self.error_label.configure(
+                    text=f"Unknown key: {', '.join(unknown)}" if unknown else "Enter the key(s) to press, e.g. e or ctrl+s."
+                )
+                return
+            kwargs["keys"] = keys
+            try:
+                kwargs["hold"] = float(self.hold_entry.get().strip() or 0)
+            except ValueError:
+                self.error_label.configure(text="Hold must be a number of seconds.")
+                return
 
         try:
             target = Target(**kwargs)
@@ -915,6 +1095,8 @@ class ScrAutoClickerApp(ctk.CTk):
                       command=lambda: self._open_target_dialog("template")).pack(side="left", padx=4)
         ctk.CTkButton(add_bar, text="+ Text Target", fg_color=NEUTRAL, hover_color=BADGE_COLORS["text"],
                       command=lambda: self._open_target_dialog("text")).pack(side="left", padx=4)
+        ctk.CTkButton(add_bar, text="+ Color Target", fg_color=NEUTRAL, hover_color=BADGE_COLORS["color"],
+                      command=lambda: self._open_target_dialog("color")).pack(side="left", padx=4)
         ctk.CTkButton(add_bar, text="+ AI Target", fg_color=NEUTRAL, hover_color=BADGE_COLORS["ai"],
                       command=lambda: self._open_target_dialog("ai")).pack(side="left", padx=4)
 
@@ -968,7 +1150,7 @@ class ScrAutoClickerApp(ctk.CTk):
         if not self.config.targets:
             _empty_state(
                 self.target_list, "◎", "No targets yet",
-                "Add a Template, Text, or AI target above to get started.",
+                "Add a Template, Text, Color, or AI target above to get started.",
             )
             return
 
@@ -1011,15 +1193,24 @@ class ScrAutoClickerApp(ctk.CTk):
     @staticmethod
     def _target_summary(target: Target) -> str:
         if target.match == "template":
-            what = "Image match"
+            what = "Image match" + (" (any size)" if target.scales else "")
         elif target.match == "text":
             what = f'Text: "{target.text}"'
+        elif target.match == "color":
+            what = f"Color {target.color}"
         else:
             instr = (target.instruction or "")[:50]
             what = f'AI: "{instr}{"…" if len(target.instruction or "") > 50 else ""}"'
+        if target.region:
+            what += " in area"
+        if target.all_matches:
+            what += ", every match"
+        action = f"press {'+'.join(target.keys or [])}" if target.action == "key" else target.action
+        if target.action == "key" and target.hold:
+            action += f" ({target.hold:g}s)"
         once = " (once)" if target.once else ""
         disabled = " — disabled" if not target.enabled else ""
-        return f"{what} → {target.action}{once}{disabled}"
+        return f"{what} → {action}{once}{disabled}"
 
     def _open_target_dialog(self, match_type: str, existing: Optional[Target] = None):
         TargetDialog(self, match_type, self._on_target_saved, existing)

@@ -55,4 +55,4 @@ def to_screen(offset: tuple, frame_x: float, frame_y: float):
     """
     left, top = offset[0], offset[1]
     scale = offset[2] if len(offset) > 2 and offset[2] else 1.0
-    return left + int(round(frame_x / scale)), top + int(round(frame_y / scale))
+    return int(round(left + frame_x / scale)), int(round(top + frame_y / scale))

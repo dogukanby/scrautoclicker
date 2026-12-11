@@ -9,6 +9,10 @@ and AI agents:
     scrautoclicker click --image ok.png --timeout 30
     scrautoclicker click --describe "the blue Submit button" --dry-run
     scrautoclicker type --image search.png --write "quarterly report" --enter
+    scrautoclicker click --image coin.png --all --scales auto   # every coin, any zoom
+    scrautoclicker locate --color "#d01e1e" --region 20 20 220 30
+    scrautoclicker pixel 120 28 --is-not "#d01e1e" --timeout 60
+    scrautoclicker key ctrl s
     scrautoclicker screenshot screen.png
 
 ``watch`` runs the config-driven engine that keeps scanning for every target
@@ -39,7 +43,7 @@ from typing import Optional
 import yaml
 
 from . import __version__, paths, platform_check
-from .config import Settings, Target, load_config
+from .config import AUTO_SCALES, Settings, Target, load_config, normalize_keys, parse_hex_color
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -48,7 +52,7 @@ EXIT_FAILSAFE = 4
 EXIT_ERROR = 5
 EXIT_INTERRUPTED = 130
 
-ONE_SHOT = ("locate", "click", "type", "screenshot")
+ONE_SHOT = ("locate", "click", "type", "screenshot", "key", "pixel")
 COMMANDS = ("watch",) + ONE_SHOT
 
 log = logging.getLogger("autoclicker.cli")
@@ -208,14 +212,25 @@ def _target_from_args(args, parser) -> Target:
         kwargs = {"match": "template", "template": template}
     elif args.text is not None:
         kwargs = {"match": "text", "text": args.text, "case_sensitive": args.case_sensitive}
+    elif args.color is not None:
+        kwargs = {"match": "color", "color": args.color, "tolerance": args.tolerance, "min_area": args.min_area}
     else:
         kwargs = {"match": "ai", "instruction": args.describe}
+    if args.scales is not None:
+        if args.image is None:
+            parser.error("--scales only applies to --image")
+        kwargs["scales"] = args.scales
+    if getattr(args, "all", False) and args.describe is not None:
+        parser.error("--all doesn't work with --describe (it finds one thing)")
     extra = {}
     if args.command in ("click", "type"):
         extra = {"button": args.button, "click_offset": list(args.offset)}
     if args.command == "type":
         extra.update(type_text=args.write, press_enter_after=args.enter)
-    return Target(name="cli", action=action, **kwargs, **extra)
+    try:
+        return Target(name="cli", action=action, **kwargs, **extra)
+    except ValueError as exc:
+        parser.error(str(exc))
 
 
 def _settings_from_args(args) -> Settings:
@@ -240,7 +255,7 @@ def _cmd_find(args, parser) -> int:
         # pyautogui connects to the display on import, so a missing X server
         # or macOS permission shows up here: report it as JSON, not a traceback.
         from . import actions, capture
-        from .finder import find_target
+        from .finder import find_targets
     except Exception as exc:
         log.exception("could not start")
         return _emit({"command": args.command, "found": False, "reason": "error",
@@ -252,7 +267,7 @@ def _cmd_find(args, parser) -> int:
     acting = args.command in ("click", "type")
     payload: dict = {
         "command": args.command,
-        "mode": {"template": "image", "text": "text", "ai": "describe"}[target.match],
+        "mode": {"template": "image", "text": "text", "ai": "describe", "color": "color"}[target.match],
         "found": False,
     }
     if acting:
@@ -263,35 +278,53 @@ def _cmd_find(args, parser) -> int:
             payload["warning"] = "non-ASCII characters are not typed: " + "".join(skipped)
             log.warning(payload["warning"])
 
+    want_all = getattr(args, "all", False)
+    # --near needs every candidate to pick the closest; otherwise one is enough.
+    limit = args.max if (want_all or args.near) else 1
     started = time.monotonic()
     deadline = started + args.timeout
     checks = 0
-    result = None
+    results = []
     try:
         while True:
             actions.check_failsafe()
             frame, offset = capture.grab(settings.region)
             checks += 1
-            result = find_target(frame, offset, target, settings, ignore_text_line=_is_own_command_line)
-            if result is not None or time.monotonic() + interval > deadline:
+            results = find_targets(frame, offset, target, settings, ignore_text_line=_is_own_command_line, limit=limit)
+            if results or time.monotonic() + interval > deadline:
                 break
             time.sleep(interval)
 
         payload["checks"] = checks
-        if result is None:
+        if not results:
             payload.update(reason="not_found", elapsed_s=round(time.monotonic() - started, 2))
             log.info("not found after %d check(s)", checks)
             return _emit(payload, EXIT_NOT_FOUND)
 
-        payload.update(found=True, x=result.x, y=result.y, score=round(result.score, 3), matched=result.label)
-        if result.context and result.context != result.label:
-            payload["line"] = result.context  # the whole OCR line, to check it's the right place
-        log.info("MATCH score=%.2f at (%d, %d)", result.score, result.x, result.y)
+        if args.near:
+            nx, ny = args.near
+            results.sort(key=lambda m: (m.x - nx) ** 2 + (m.y - ny) ** 2)
+        if not want_all:
+            results = results[:1]
+        dx, dy = target.click_offset or [0, 0]
+
+        if want_all:
+            payload.update(found=True, count=len(results), matches=[_match_json(m) for m in results])
+        else:
+            payload.update(found=True, **_match_json(results[0]))
+        for m in results:
+            log.info("MATCH score=%.2f at (%d, %d)", m.score, m.x, m.y)
         if acting:
-            dx, dy = target.click_offset or [0, 0]
-            payload.update(action=target.action, action_at=[result.x + dx, result.y + dy], performed=False)
-            actions.perform(target, result.x, result.y, settings.move_mouse_duration, settings.dry_run)
-            payload["performed"] = not settings.dry_run
+            payload.update(action=target.action, performed=0 if want_all else False)
+            if not want_all:
+                payload["action_at"] = [results[0].x + dx, results[0].y + dy]
+            for i, m in enumerate(results):
+                if i and args.between:
+                    time.sleep(args.between)
+                actions.check_failsafe()
+                actions.perform(target, m.x, m.y, settings.move_mouse_duration, settings.dry_run)
+                if not settings.dry_run:
+                    payload["performed"] = payload["performed"] + 1 if want_all else True
         payload["elapsed_s"] = round(time.monotonic() - started, 2)
         return _emit(payload, EXIT_OK)
     except actions.FailSafeException:
@@ -305,6 +338,112 @@ def _cmd_find(args, parser) -> int:
         log.exception("%s failed", args.command)
         payload.update(reason="error", error=f"{type(exc).__name__}: {exc}", checks=checks)
         return _emit(payload, EXIT_ERROR)
+
+
+def _match_json(m) -> dict:
+    out = {"x": m.x, "y": m.y, "score": round(m.score, 3), "matched": m.label}
+    if m.context and m.context != m.label:
+        out["line"] = m.context  # the whole OCR line, to check it's the right place
+    if m.scale != 1.0:
+        out["scale"] = m.scale
+    if m.area:
+        out["area"] = m.area
+    return out
+
+
+def _cmd_key(args, parser) -> int:
+    keys = normalize_keys(args.keys if len(args.keys) > 1 else args.keys[0])
+    if not keys:
+        parser.error("key: give at least one key, e.g. 'e', 'space' or 'ctrl+s'")
+    _setup_logging(sys.stderr)
+    payload = {"command": "key", "keys": keys, "hold": args.hold, "repeat": args.repeat, "dry_run": args.dry_run}
+    try:
+        from . import actions
+    except Exception as exc:
+        log.exception("could not start")
+        return _emit({**payload, "ok": False, "reason": "error", "error": f"{type(exc).__name__}: {exc}"}, EXIT_ERROR)
+    unknown = actions.invalid_keys(keys)
+    if unknown:
+        parser.error(f"key: unknown key name(s): {', '.join(unknown)} (examples: a, 1, space, enter, esc, f5, ctrl, shift, alt, up)")
+    pressed = 0
+    try:
+        for i in range(args.repeat):
+            if i and args.interval:
+                time.sleep(args.interval)
+            actions.check_failsafe()
+            if args.dry_run:
+                log.info("[DRY RUN] would press %s", "+".join(keys))
+            else:
+                actions.press_keys(keys, args.hold)
+                pressed += 1
+        return _emit({**payload, "ok": True, "pressed": pressed}, EXIT_OK)
+    except actions.FailSafeException:
+        log.warning("FAILSAFE: mouse moved to a screen corner, aborting")
+        return _emit({**payload, "ok": False, "reason": "failsafe", "pressed": pressed}, EXIT_FAILSAFE)
+    except KeyboardInterrupt:
+        return _emit({**payload, "ok": False, "reason": "interrupted", "pressed": pressed}, EXIT_INTERRUPTED)
+    except Exception as exc:
+        log.exception("key failed")
+        return _emit({**payload, "ok": False, "reason": "error", "error": f"{type(exc).__name__}: {exc}"}, EXIT_ERROR)
+
+
+def _cmd_pixel(args, parser) -> int:
+    want = None
+    if args.is_color or args.is_not:
+        try:
+            want = parse_hex_color(args.is_color or args.is_not)
+        except ValueError as exc:
+            parser.error(str(exc))
+    _setup_logging(sys.stderr)
+    payload = {"command": "pixel", "x": args.x, "y": args.y}
+    try:
+        from . import actions, capture
+    except Exception as exc:
+        log.exception("could not start")
+        return _emit({**payload, "ok": False, "reason": "error", "error": f"{type(exc).__name__}: {exc}"}, EXIT_ERROR)
+
+    started = time.monotonic()
+    deadline = started + args.timeout
+    checks = 0
+    try:
+        while True:
+            actions.check_failsafe()
+            frame, _ = capture.grab([args.x, args.y, 1, 1])
+            checks += 1
+            b, g, r = (int(v) for v in frame[0, 0][:3])
+            color = f"#{r:02x}{g:02x}{b:02x}"
+            if want is None:
+                return _emit({**payload, "ok": True, "color": color, "rgb": [r, g, b]}, EXIT_OK)
+            close = max(abs(r - want[0]), abs(g - want[1]), abs(b - want[2])) <= args.tolerance
+            satisfied = close if args.is_color else not close
+            if satisfied or time.monotonic() + args.interval > deadline:
+                break
+            time.sleep(args.interval)
+        payload.update(color=color, rgb=[r, g, b], matches=close, checks=checks,
+                       elapsed_s=round(time.monotonic() - started, 2))
+        if satisfied:
+            return _emit({**payload, "ok": True}, EXIT_OK)
+        return _emit({**payload, "ok": False, "reason": "not_found"}, EXIT_NOT_FOUND)
+    except actions.FailSafeException:
+        log.warning("FAILSAFE: mouse moved to a screen corner, aborting")
+        return _emit({**payload, "ok": False, "reason": "failsafe", "checks": checks}, EXIT_FAILSAFE)
+    except KeyboardInterrupt:
+        return _emit({**payload, "ok": False, "reason": "interrupted", "checks": checks}, EXIT_INTERRUPTED)
+    except Exception as exc:
+        log.exception("pixel failed")
+        return _emit({**payload, "ok": False, "reason": "error", "error": f"{type(exc).__name__}: {exc}"}, EXIT_ERROR)
+
+
+def _parse_scales(value: str):
+    if value.strip().lower() == "auto":
+        return list(AUTO_SCALES)
+    try:
+        scales = [float(v) for v in value.split(",") if v.strip()]
+    except ValueError:
+        raise argparse.ArgumentTypeError("use 'auto' or numbers like 0.8,1,1.2") from None
+    if not scales or any(v <= 0 for v in scales):
+        raise argparse.ArgumentTypeError("scales must be positive numbers")
+    return scales
 
 
 def _cmd_screenshot(args, parser) -> int:
@@ -357,6 +496,7 @@ def build_parser() -> argparse.ArgumentParser:
         what.add_argument("--image", metavar="PNG", help="find this template image (OpenCV)")
         what.add_argument("--describe", metavar="DESCRIPTION",
                           help="find what this describes with Claude vision (needs ANTHROPIC_API_KEY; costs per check)")
+        what.add_argument("--color", metavar="HEX", help="find patches of this color, e.g. '#ff0000' (largest first)")
         p.add_argument("--timeout", type=_non_negative_seconds, default=0.0, metavar="SECONDS",
                        help="keep looking for up to this long (default 0: check once)")
         p.add_argument("--interval", type=_positive_seconds, metavar="SECONDS",
@@ -368,10 +508,20 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--min-confidence", type=float, metavar="0-1",
                        help="ignore --describe matches below this confidence (default 0.6)")
         p.add_argument("--model", help="Claude model for --describe")
+        p.add_argument("--scales", type=_parse_scales, metavar="LIST",
+                       help="--image: template sizes to try, e.g. 0.8,1,1.2, or 'auto' (60%%-160%%)")
+        p.add_argument("--tolerance", type=int, default=30, metavar="0-255",
+                       help="--color: allowed difference per RGB channel (default 30)")
+        p.add_argument("--min-area", type=int, default=20, metavar="PIXELS",
+                       help="--color: ignore patches smaller than this (default 20)")
+        p.add_argument("--near", type=int, nargs=2, metavar=("X", "Y"),
+                       help="pick the match closest to this point (e.g. your character), not the best-scoring one")
+        p.add_argument("--max", type=int, default=20, metavar="N", help="--all / --near: consider at most N matches (default 20)")
         p.add_argument("--move-duration", type=float, default=0.1, metavar="SECONDS", help=argparse.SUPPRESS)
 
     loc = sub.add_parser("locate", help="find a target and print where it is, without clicking")
     add_find_options(loc)
+    loc.add_argument("--all", action="store_true", help="list every match, not just the best")
 
     clk = sub.add_parser("click", help="find a target and click it once")
     add_find_options(clk)
@@ -380,6 +530,8 @@ def build_parser() -> argparse.ArgumentParser:
     clk.add_argument("--offset", type=int, nargs=2, default=(0, 0), metavar=("DX", "DY"),
                      help="click this many pixels away from the match")
     clk.add_argument("--dry-run", action="store_true", help="find it and report, but don't click")
+    clk.add_argument("--all", action="store_true", help="click every match (best first, or nearest first with --near)")
+    clk.add_argument("--between", type=float, default=0.1, metavar="SECONDS", help="--all: pause between clicks (default 0.1)")
 
     typ = sub.add_parser("type", help="find a field, click it, and type text")
     add_find_options(typ)
@@ -389,6 +541,24 @@ def build_parser() -> argparse.ArgumentParser:
     typ.add_argument("--offset", type=int, nargs=2, default=(0, 0), metavar=("DX", "DY"),
                      help="click this many pixels away from the match before typing")
     typ.add_argument("--dry-run", action="store_true", help="find it and report, but don't click or type")
+
+    key = sub.add_parser("key", help="press a key or a combination, e.g. 'e', 'space', 'ctrl+s' or 'ctrl s'")
+    key.add_argument("keys", nargs="+", metavar="KEY", help="key name(s): letters, digits, space, enter, esc, f1-f12, up, ctrl, shift, alt, ...")
+    key.add_argument("--hold", type=float, default=0.0, metavar="SECONDS", help="hold the key(s) down this long")
+    key.add_argument("--repeat", type=int, default=1, metavar="N", help="press N times (default 1)")
+    key.add_argument("--interval", type=float, default=0.1, metavar="SECONDS", help="pause between repeats (default 0.1)")
+    key.add_argument("--dry-run", action="store_true", help="report, but don't press anything")
+
+    pix = sub.add_parser("pixel", help="read the color at a screen point, or wait until it is (or isn't) a color")
+    pix.add_argument("x", type=int)
+    pix.add_argument("y", type=int)
+    cond = pix.add_mutually_exclusive_group()
+    cond.add_argument("--is", dest="is_color", metavar="HEX", help="succeed when the pixel is this color")
+    cond.add_argument("--is-not", metavar="HEX", help="succeed when the pixel is no longer this color")
+    pix.add_argument("--tolerance", type=int, default=30, metavar="0-255", help="allowed difference per RGB channel (default 30)")
+    pix.add_argument("--timeout", type=_non_negative_seconds, default=0.0, metavar="SECONDS",
+                     help="keep checking for up to this long (default 0: check once)")
+    pix.add_argument("--interval", type=_positive_seconds, default=0.2, metavar="SECONDS", help="time between checks (default 0.2)")
 
     shot = sub.add_parser("screenshot", help="save a screenshot (e.g. to look at the screen or cut a template)")
     shot.add_argument("path", help="where to save the PNG")
@@ -415,6 +585,10 @@ def main(argv: Optional[list] = None, default_command: Optional[str] = None) -> 
     with contextlib.redirect_stdout(sys.stderr):
         if args.command == "screenshot":
             return _cmd_screenshot(args, parser)
+        if args.command == "key":
+            return _cmd_key(args, parser)
+        if args.command == "pixel":
+            return _cmd_pixel(args, parser)
         return _cmd_find(args, parser)
 
 
