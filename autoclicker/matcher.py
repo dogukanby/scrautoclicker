@@ -25,6 +25,7 @@ class MatchResult:
     y: int  # absolute screen y of the click point
     score: float
     label: str
+    context: str = ""  # OCR matches: the whole line the matched words are on
 
 
 def _load_template(path: str) -> np.ndarray:
@@ -74,9 +75,11 @@ def _default_tesseract_locations() -> list:
 def find_tesseract() -> Optional[str]:
     """The tesseract binary to use: $TESSERACT_CMD if set, then `tesseract` on
     PATH, then the usual install locations. None if it isn't installed."""
-    explicit = os.environ.get("TESSERACT_CMD")
+    explicit = os.environ.get("TESSERACT_CMD", "").strip().strip("\"'<>").strip()
     if explicit:
-        return explicit
+        if os.path.isfile(explicit) or shutil.which(explicit):
+            return explicit
+        logger.warning("TESSERACT_CMD is set to %r, which doesn't exist; looking elsewhere", explicit)
     on_path = shutil.which("tesseract")
     if on_path:
         return on_path
@@ -109,7 +112,8 @@ def _configure_tesseract(pytesseract) -> None:
 _OCR_PASSES = ("", "--psm 11")
 
 
-def find_text(frame: np.ndarray, offset: tuple, text: str, case_sensitive: bool) -> Optional[MatchResult]:
+def find_text(frame: np.ndarray, offset: tuple, text: str, case_sensitive: bool,
+              ignore_line=None) -> Optional[MatchResult]:
     """OCR the frame and look for the first line/word whose text contains `text`.
 
     Checks whole OCR "lines" first (so multi-word phrases like "Sign Up" match),
@@ -128,14 +132,25 @@ def find_text(frame: np.ndarray, offset: tuple, text: str, case_sensitive: bool)
                 "macOS: brew install tesseract; Linux: sudo apt install tesseract-ocr), "
                 "or set TESSERACT_CMD to the full path of the tesseract executable."
             ) from None
-        result = _search_ocr_data(data, offset, needle, case_sensitive)
+        result = _search_ocr_data(data, offset, needle, case_sensitive, ignore_line)
         if result is not None:
             return result
     return None
 
 
-def _search_ocr_data(data: dict, offset: tuple, needle: str, case_sensitive: bool) -> Optional[MatchResult]:
+def _search_ocr_data(data: dict, offset: tuple, needle: str, case_sensitive: bool,
+                     ignore_line=None) -> Optional[MatchResult]:
+    """Find `needle` in OCR output and return the centre of the words it covers.
+
+    Words are grouped into OCR lines so a phrase spanning words ("Sign Up")
+    still matches, but the click point is only the matched words' box, not
+    the whole line: in a menu bar read as one line, "File Edit View", a
+    search for "File" must land on File, not in the middle on Edit.
+    `ignore_line(line_text)` can veto whole lines (the CLI skips its own
+    command line, which is on screen in the terminal that ran it).
+    """
     n = len(data.get("text", []))
+    confs = data.get("conf", ["-1"] * n)
 
     lines: dict = {}  # (block, par, line) -> list of word indices
     for i in range(n):
@@ -145,30 +160,32 @@ def _search_ocr_data(data: dict, offset: tuple, needle: str, case_sensitive: boo
         key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
         lines.setdefault(key, []).append(i)
 
-    def box_union(indices):
-        xs0 = [data["left"][i] for i in indices]
-        ys0 = [data["top"][i] for i in indices]
-        xs1 = [data["left"][i] + data["width"][i] for i in indices]
-        ys1 = [data["top"][i] + data["height"][i] for i in indices]
-        return min(xs0), min(ys0), max(xs1), max(ys1)
-
-    # Pass 1: whole-line phrase match (handles multi-word targets).
     for indices in lines.values():
-        line_text = " ".join(data["text"][i] for i in indices)
-        haystack = line_text if case_sensitive else line_text.lower()
-        if needle in haystack:
-            x0, y0, x1, y1 = box_union(indices)
-            x, y = to_screen(offset, (x0 + x1) // 2, (y0 + y1) // 2)
-            return MatchResult(x=x, y=y, score=1.0, label=line_text)
-
-    # Pass 2: single-word fallback.
-    for indices in lines.values():
+        # Join the line's words, remembering where each one sits in the string.
+        spans, parts, pos = [], [], 0
         for i in indices:
             word = data["text"][i]
-            haystack = word if case_sensitive else word.lower()
-            if needle in haystack:
-                x, y, w, h = data["left"][i], data["top"][i], data["width"][i], data["height"][i]
-                conf = float(data.get("conf", ["-1"] * n)[i] or -1)
-                sx, sy = to_screen(offset, x + w // 2, y + h // 2)
-                return MatchResult(x=sx, y=sy, score=max(conf, 0) / 100.0, label=word)
+            spans.append((i, pos, pos + len(word)))
+            parts.append(word)
+            pos += len(word) + 1
+        line_text = " ".join(parts)
+        haystack = line_text if case_sensitive else line_text.lower()
+        hit = haystack.find(needle)
+        if hit < 0 or (ignore_line is not None and ignore_line(line_text)):
+            continue
+        hit_end = hit + len(needle)
+        covered = [i for i, w0, w1 in spans if w0 < hit_end and w1 > hit]
+
+        x0 = min(data["left"][i] for i in covered)
+        y0 = min(data["top"][i] for i in covered)
+        x1 = max(data["left"][i] + data["width"][i] for i in covered)
+        y1 = max(data["top"][i] + data["height"][i] for i in covered)
+        x, y = to_screen(offset, (x0 + x1) // 2, (y0 + y1) // 2)
+        word_confs = [max(float(confs[i] or -1), 0.0) for i in covered]
+        return MatchResult(
+            x=x, y=y,
+            score=sum(word_confs) / len(word_confs) / 100.0,
+            label=" ".join(data["text"][i] for i in covered),
+            context=line_text,
+        )
     return None
