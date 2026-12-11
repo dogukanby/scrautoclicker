@@ -172,6 +172,13 @@ stderr), for example:
 {"command": "click", "mode": "text", "found": true, "dry_run": false, "checks": 1, "x": 232, "y": 162, "score": 1.0, "matched": "Continue", "action": "click", "action_at": [232, 162], "performed": true, "elapsed_s": 0.21}
 ```
 
+For `--text`, `matched` holds just the words that matched and `line` the
+whole OCR line they were read on; the click lands on the matched words, so a
+menu bar read as one line ("File Edit View") still gets "File" clicked, not
+the middle of the line. OCR lines that look like a `--text` command line
+are skipped, so the terminal you ran the command from doesn't match its own
+search word.
+
 When nothing is found you get `"found": false` with `"reason"`:
 `not_found`, `failsafe`, `error` (plus an `"error"` message) or
 `interrupted`. Exit codes:
@@ -213,7 +220,8 @@ then `tesseract` on your PATH, then the usual install folders
 (`C:\Program Files\Tesseract-OCR`, `%LOCALAPPDATA%\Programs\Tesseract-OCR`,
 `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`). So the Windows installer
 works without adding it to PATH. If you installed it somewhere else, set
-`TESSERACT_CMD` to the full path of `tesseract.exe`.
+`TESSERACT_CMD` to the full path of `tesseract.exe` (if that path doesn't
+exist, a warning is logged and the other places are still checked).
 
 ### 2. Install Python dependencies
 

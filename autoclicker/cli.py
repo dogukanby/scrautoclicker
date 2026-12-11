@@ -31,6 +31,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import sys
 import time
 from typing import Optional
@@ -178,6 +179,19 @@ def _cmd_watch(args, parser) -> int:
 
 # ---------------------------------------------------------------- one-shot
 
+# The terminal that ran `... --text "Save"` shows that command on screen, so
+# OCR would find the search word right there. Skip any OCR line that looks
+# like such a command line. OCR often reads "--" as a dash character (—, –),
+# hence the loose pattern.
+# The dashes must follow a space or the line start, so labels like
+# "Plain-text email" are still searched.
+_OWN_COMMAND_LINE = re.compile(r"(?:^|\s)[-\u2010-\u2015\u2212]{1,2}text\b", re.IGNORECASE)
+
+
+def _is_own_command_line(line: str) -> bool:
+    return bool(_OWN_COMMAND_LINE.search(line))
+
+
 def _target_from_args(args, parser) -> Target:
     if args.describe is not None and not os.environ.get("ANTHROPIC_API_KEY"):
         parser.error("--describe needs the ANTHROPIC_API_KEY environment variable (each check is a paid API call)")
@@ -258,7 +272,7 @@ def _cmd_find(args, parser) -> int:
             actions.check_failsafe()
             frame, offset = capture.grab(settings.region)
             checks += 1
-            result = find_target(frame, offset, target, settings)
+            result = find_target(frame, offset, target, settings, ignore_text_line=_is_own_command_line)
             if result is not None or time.monotonic() + interval > deadline:
                 break
             time.sleep(interval)
@@ -270,6 +284,8 @@ def _cmd_find(args, parser) -> int:
             return _emit(payload, EXIT_NOT_FOUND)
 
         payload.update(found=True, x=result.x, y=result.y, score=round(result.score, 3), matched=result.label)
+        if result.context and result.context != result.label:
+            payload["line"] = result.context  # the whole OCR line, to check it's the right place
         log.info("MATCH score=%.2f at (%d, %d)", result.score, result.x, result.y)
         if acting:
             dx, dy = target.click_offset or [0, 0]
