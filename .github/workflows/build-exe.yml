@@ -1,12 +1,15 @@
 name: Build Windows exe
 
 # Builds dist/ScrAutoClicker.exe on a Windows runner.
-# - Run it by hand from the Actions tab ("Run workflow") to get the exe as a
-#   downloadable artifact.
-# - Push a tag like v0.4.0 to also attach the exe to a GitHub Release.
+# - Every pull request and every push to main builds it; download it from the
+#   run's "Artifacts" section.
+# - "Run workflow" in the Actions tab builds it on demand.
+# - Pushing a tag like v0.4.0 also attaches the exe to a GitHub Release.
 on:
   workflow_dispatch:
+  pull_request:
   push:
+    branches: [main]
     tags: ["v*"]
 
 permissions:
