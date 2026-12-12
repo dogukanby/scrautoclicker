@@ -51,6 +51,7 @@ def find_targets(frame, offset, target: Target, settings: Settings, ignore_text_
     if target.match == "text":
         return matcher.find_text_all(
             frame, offset, target.text, target.case_sensitive, ignore_text_line, max_results=limit,
+            lang=settings.ocr_lang, fuzzy=target.fuzzy,
         )
     if target.match == "color":
         return matcher.find_color_all(

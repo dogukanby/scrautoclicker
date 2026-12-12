@@ -211,7 +211,7 @@ def _target_from_args(args, parser) -> Target:
             parser.error(f"--image: file not found: {args.image}")
         kwargs = {"match": "template", "template": template}
     elif args.text is not None:
-        kwargs = {"match": "text", "text": args.text, "case_sensitive": args.case_sensitive}
+        kwargs = {"match": "text", "text": args.text, "case_sensitive": args.case_sensitive, "fuzzy": args.fuzzy}
     elif args.color is not None:
         kwargs = {"match": "color", "color": args.color, "tolerance": args.tolerance, "min_area": args.min_area}
     else:
@@ -241,6 +241,7 @@ def _settings_from_args(args) -> Settings:
         ai_model=args.model or defaults.ai_model,
         ai_confidence_threshold=args.min_confidence if args.min_confidence is not None else defaults.ai_confidence_threshold,
         move_mouse_duration=args.move_duration,
+        ocr_lang=args.lang or defaults.ocr_lang,
         dry_run=getattr(args, "dry_run", False),
     )
 
@@ -348,6 +349,8 @@ def _match_json(m) -> dict:
         out["scale"] = m.scale
     if m.area:
         out["area"] = m.area
+    if m.fuzzy:
+        out["fuzzy"] = True  # matched despite small OCR misreads: check `matched`
     return out
 
 
@@ -505,6 +508,9 @@ def build_parser() -> argparse.ArgumentParser:
                        help="only search this screen area")
         p.add_argument("--confidence", type=float, metavar="0-1", help="template match threshold (default 0.85)")
         p.add_argument("--case-sensitive", action="store_true", help="exact-case OCR matching")
+        p.add_argument("--fuzzy", action="store_true",
+                       help="--text: accept small OCR misreads (1 wrong letter in 5-8 letters, 2 above) if no exact match")
+        p.add_argument("--lang", metavar="LANGS", help="--text: Tesseract language(s), e.g. tur+eng (default eng)")
         p.add_argument("--min-confidence", type=float, metavar="0-1",
                        help="ignore --describe matches below this confidence (default 0.6)")
         p.add_argument("--model", help="Claude model for --describe")

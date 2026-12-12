@@ -398,6 +398,11 @@ class TargetDialog(ctk.CTkToplevel):
                 self.case_sensitive_chk.select()
             self.case_sensitive_chk.grid(row=row, column=0, padx=16, pady=(8, 0), sticky="w")
             row += 1
+            self.fuzzy_chk = ctk.CTkCheckBox(body, text="Tolerate small OCR misreads (e.g. \"Dosva\" for \"Dosya\")")
+            if existing and existing.fuzzy:
+                self.fuzzy_chk.select()
+            self.fuzzy_chk.grid(row=row, column=0, padx=16, pady=(8, 0), sticky="w")
+            row += 1
 
         else:  # "ai"
             ctk.CTkLabel(body, text="Describe what to find").grid(row=row, column=0, sticky="w", **pad)
@@ -649,6 +654,7 @@ class TargetDialog(ctk.CTkToplevel):
                 return
             kwargs["text"] = text
             kwargs["case_sensitive"] = bool(self.case_sensitive_chk.get())
+            kwargs["fuzzy"] = bool(self.fuzzy_chk.get())
 
         else:  # "ai"
             instruction = self.instruction_box.get("1.0", "end").strip()
@@ -790,6 +796,10 @@ class SettingsDialog(ctk.CTkToplevel):
             "AI minimum confidence (0–1) — matches below this are ignored", settings.ai_confidence_threshold, r
         )
         r += 2
+        entries["ocr_lang"] = field(
+            "OCR language(s) — e.g. eng, or tur+eng if Tesseract's Turkish data is installed", settings.ocr_lang, r
+        )
+        r += 2
 
         self.entries = entries
         _bring_to_front(self)
@@ -851,6 +861,7 @@ class SettingsDialog(ctk.CTkToplevel):
             move_duration = float(self.entries["move_mouse_duration"].get())
             ai_poll_ms = max(1000, int(self.entries["ai_poll_interval_ms"].get()))
             ai_confidence = max(0.0, min(1.0, float(self.entries["ai_confidence_threshold"].get())))
+            ocr_lang = self.entries["ocr_lang"].get().strip() or "eng"
         except ValueError:
             self.error_label.configure(text="Please enter valid numbers.")
             return
@@ -867,6 +878,7 @@ class SettingsDialog(ctk.CTkToplevel):
         settings.ai_model = self.model_menu.get()
         settings.ai_poll_interval_ms = ai_poll_ms
         settings.ai_confidence_threshold = ai_confidence
+        settings.ocr_lang = ocr_lang
 
         self.app.save_and_refresh()
         self.destroy()

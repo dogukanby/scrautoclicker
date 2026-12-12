@@ -23,6 +23,7 @@ class Settings:
     ai_model: str = "claude-opus-4-8"
     ai_poll_interval_ms: int = 4000  # how often "ai" targets are allowed to call the API (separate from poll_interval_ms)
     ai_confidence_threshold: float = 0.6  # ai matches below this confidence (0-1) are ignored
+    ocr_lang: str = "eng"  # Tesseract language(s) for text targets, e.g. "tur+eng" if Turkish data is installed
 
 
 MATCH_TYPES = ("template", "text", "ai", "color")
@@ -62,6 +63,7 @@ class Target:
     text: Optional[str] = None
     instruction: Optional[str] = None  # for match="ai": plain-language description of what to find
     case_sensitive: bool = False
+    fuzzy: bool = False  # match=text: accept small OCR misreads ("Dosva" for "Dosya")
     button: str = "left"
     click_offset: list = field(default_factory=lambda: [0, 0])
     type_text: Optional[str] = None
@@ -189,6 +191,8 @@ def _target_to_raw(target: Target, base_dir: str) -> dict:
     elif target.match == "text":
         raw["text"] = target.text
         raw["case_sensitive"] = target.case_sensitive
+        if target.fuzzy:
+            raw["fuzzy"] = True
     elif target.match == "color":
         raw["color"] = target.color
         raw["tolerance"] = int(target.tolerance)
