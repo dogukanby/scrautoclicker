@@ -44,6 +44,11 @@ technical reference — architecture, `config.yaml` format, and CLI usage.
 
 ## Quick start (GUI)
 
+On Windows, download **`ScrAutoClicker.exe`** from the
+[latest release](https://github.com/dogukanby/scrautoclicker/releases/latest)
+(under *Assets*) and double-click it. `dist/ScrAutoClicker.exe` in this repo
+is updated with every release too.
+
 To build the desktop app yourself:
 
 ```powershell
@@ -54,7 +59,9 @@ pyinstaller --noconfirm --onefile --windowed --name ScrAutoClicker --icon assets
 ```
 
 This produces a single `dist\ScrAutoClicker.exe` — copy it anywhere and
-double-click to run. The GUI lets you add/edit/delete targets (including
+double-click to run. (Releases are built the same way by GitHub Actions:
+pushing a tag such as `v0.4.0` builds the exe on Windows, attaches it to the
+release and commits it to `dist/`.) The GUI lets you add/edit/delete targets (including
 drag-selecting template regions on screen), build runs, tune settings, and
 start/pause/stop, all without touching `config.yaml` or a terminal.
 
@@ -145,8 +152,16 @@ or virtualenv needed:
 uvx --from git+https://github.com/dogukanby/scrautoclicker scrautoclicker locate --text "Save"
 ```
 
-(or `pipx install git+https://github.com/dogukanby/scrautoclicker`, then
-just `scrautoclicker ...`). `--text` also needs Tesseract installed
+`uvx --from git+...` checks GitHub for a newer version on every run, which
+adds a second or two. If you use it often, install it once instead and the
+`scrautoclicker` command starts right away:
+
+```bash
+uv tool install git+https://github.com/dogukanby/scrautoclicker   # then: uv tool update-shell, open a new terminal
+uv tool upgrade scrautoclicker                                    # later, to update
+```
+
+(`pipx install git+https://github.com/dogukanby/scrautoclicker` works too.) `--text` also needs Tesseract installed
 ([below](#1-install-tesseract-ocr-only-needed-if-you-use-match-text-targets)),
 and on macOS/Linux see [Platform support](#platform-support).
 

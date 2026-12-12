@@ -4,7 +4,9 @@ name: Build Windows exe
 # - Every pull request and every push to main builds it; download it from the
 #   run's "Artifacts" section.
 # - "Run workflow" in the Actions tab builds it on demand.
-# - Pushing a tag like v0.4.0 also attaches the exe to a GitHub Release.
+# - Pushing a tag like v0.4.0 also attaches the exe to a GitHub Release and
+#   commits it to the repo as dist/ScrAutoClicker.exe, so the old download
+#   link keeps pointing at the current version.
 on:
   workflow_dispatch:
   pull_request:
@@ -44,3 +46,19 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/ScrAutoClicker.exe
+
+      - name: Put the new exe in the repo
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          # The tag build runs on a detached checkout; move the exe onto main.
+          cp dist/ScrAutoClicker.exe "$RUNNER_TEMP/ScrAutoClicker.exe"
+          git fetch --depth=1 origin main
+          git checkout -f -B main origin/main
+          cp "$RUNNER_TEMP/ScrAutoClicker.exe" dist/ScrAutoClicker.exe
+          git config user.name "Doğukan Bayrı"
+          git config user.email "dogukanbayri@marun.edu.tr"
+          git add dist/ScrAutoClicker.exe
+          if git diff --cached --quiet; then echo "exe unchanged"; exit 0; fi
+          git commit -m "Update dist/ScrAutoClicker.exe to $GITHUB_REF_NAME"
+          git push origin main
