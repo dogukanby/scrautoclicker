@@ -19,9 +19,12 @@ you set up. There are three ways to tell it what to look for:
 
 ## 1. Get the app running
 
-If you were given `ScrAutoClicker.exe` directly, skip to step 2.
+The easy way: open the
+[latest release](https://github.com/dogukanby/scrautoclicker/releases/latest),
+download **`ScrAutoClicker.exe`** under *Assets*, and skip to step 2. (If
+you were given the exe directly, skip to step 2 as well.)
 
-To build it yourself from this source folder:
+To build it yourself from this source folder instead:
 
 ```powershell
 cd path\to\scrautoclicker
