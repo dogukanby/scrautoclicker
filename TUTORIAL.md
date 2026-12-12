@@ -108,8 +108,18 @@ same, like "Sign Up" or "Continue".
 2. Name it, then type the exact text to look for.
 3. Turn on **Case sensitive** only if you need exact capital/lowercase
    matching (rare).
-4. Choose an action (click / double-click / right-click).
-5. Save.
+4. Turn on **Tolerate small OCR misreads** if the text is sometimes read
+   with a wrong letter ("Dosva" instead of "Dosya"). Very short words always
+   need an exact match, so "Save" won't click "Same".
+5. Choose an action (click / double-click / right-click).
+6. Save.
+
+**Tips for reliable text matching:** use **Where to look → Pick Area…** to
+read only the window or bar you care about: a small area is read at double
+size, which is much more accurate, and faster. Turkish letters (ü, ş, ğ…)
+are ignored when comparing, but for the best reading install Tesseract's
+Turkish data and set **OCR language** to `tur+eng` in Settings (see
+Troubleshooting).
 
 > Text targets need **Tesseract OCR** installed separately — see
 > Troubleshooting below if you get an OCR-related error in the log.
@@ -203,6 +213,7 @@ your potion key whenever the bar turns red.
 | Pause/resume & Stop hotkeys | Change if F6/F7 conflict with something else you use. |
 | Scan region | By default the whole screen is scanned. If your target only ever appears in one corner or window, click **Set Region…** to restrict scanning to that area — it's noticeably faster. |
 | Anthropic API key / AI model / AI check interval | Only needed if you use AI targets — see step 7. |
+| OCR language(s) | Which language Tesseract reads text targets in. `eng` by default; `tur+eng` for Turkish screens once the Turkish data is installed. |
 
 ## 10. Reading the log
 
@@ -250,6 +261,12 @@ targets for things that genuinely need judgment.
 Switch the game to **borderless windowed** mode; in exclusive fullscreen
 many games hand screen capture a black image. Some DirectX games also ignore
 the kind of mouse and keyboard events the app sends.
+
+**Text with Turkish letters is missed or misread.** Install Tesseract's
+Turkish data: run the Tesseract installer again, tick **Turkish** under
+*Additional language data*, then set **OCR language** to `tur+eng` in
+Settings. Until then, **Tolerate small OCR misreads** and a small **Pick
+Area…** help.
 
 **Nothing happens even in dry run.** Check the log for `matcher failed`
 lines, and make sure the app you're targeting is actually visible on

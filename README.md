@@ -202,6 +202,14 @@ By default `locate`, `click` and `type` check the screen once; `--timeout`
 keeps checking (every `--interval` seconds, default 0.5, or 4 for
 `--describe`) until it shows up. `--region X Y W H` limits the search area.
 
+Reading text (`--text`) works best on a small area: an area of up to about
+0.4 megapixels (`--region`) is read at double size, which makes small UI
+text much more reliable, and it's faster. Accents are ignored when comparing
+(`Düzenle` finds `Duzenle`), `--fuzzy` also accepts small misreads ("Dosva"
+for "Dosya"; never for words of 4 letters or fewer, and only if there's no
+exact match), and `--lang tur+eng` reads with Tesseract's Turkish data if
+it's installed (see below).
+
 Each one-shot command prints exactly one JSON object on stdout (logs go to
 stderr), for example:
 
@@ -248,6 +256,14 @@ Template- and AI-only configs don't need this at all.
 
 - **macOS:** `brew install tesseract`
 - **Linux:** `sudo apt install tesseract-ocr` (or your distro's package)
+
+For text in other languages, also install that language's data and set
+`ocr_lang` (Settings → OCR language in the app, or `--lang` on the command
+line), e.g. `tur+eng` for Turkish UIs: on Windows, run the installer again and
+tick the language under *Additional language data*; on macOS,
+`brew install tesseract-lang`; on Linux, e.g. `sudo apt install tesseract-ocr-tur`.
+Without it, Turkish letters are often misread (ü as "ii"), which accent
+folding and `--fuzzy` only partly make up for.
 - **Windows:** download the installer from the UB-Mannheim build:
   https://github.com/UB-Mannheim/tesseract/wiki
   and install it with the default options.
@@ -356,6 +372,7 @@ per-user folder above).
 | `ai_model` | `claude-opus-4-8` | Which Claude model checks `match: ai` targets |
 | `ai_poll_interval_ms` | `4000` | How often `ai` targets are allowed to call the API |
 | `ai_confidence_threshold` | `0.6` | AI matches scoring below this confidence (0–1) are ignored |
+| `ocr_lang` | `eng` | Tesseract language(s) for `text` targets, e.g. `tur+eng` (that language's data must be installed) |
 
 **`targets[]`**
 
@@ -374,7 +391,8 @@ per-user folder above).
 | `keys` | `action: key` | Key or combination: `e`, `[ctrl, s]` or `ctrl+s`. Keys go to the focused window |
 | `hold` | `action: key` | Seconds to hold the key(s) down (default `0`: a normal press) |
 | `text` | `match: text` | The string to search for via OCR |
-| `case_sensitive` | `match: text` | Exact-case matching (default `false`) |
+| `case_sensitive` | `match: text` | Exact-case matching (default `false`). Accents are always ignored |
+| `fuzzy` | `match: text` | Accept small OCR misreads if there's no exact match (default `false`) |
 | `instruction` | `match: ai` | Plain-English description of what to find |
 | `button` | `click`/`double_click` | `left`, `right`, or `middle` |
 | `click_offset` | any | `[x, y]` pixel offset applied after a match is found |

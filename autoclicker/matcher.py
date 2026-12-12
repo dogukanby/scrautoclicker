@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import sys
+import unicodedata
 from dataclasses import dataclass
 from typing import Optional
 
@@ -29,6 +31,7 @@ class MatchResult:
     context: str = ""  # OCR matches: the whole line the matched words are on
     scale: float = 1.0  # template matches: the template size that matched
     area: int = 0  # color matches: size of the patch in pixels
+    fuzzy: bool = False  # OCR matches: accepted despite small misreads
 
 
 def _load_template(path: str):
@@ -199,48 +202,130 @@ def _configure_tesseract(pytesseract) -> None:
         logger.info("using Tesseract at %s", found)
 
 
-# Tesseract's default page segmentation (psm 3) expects document-like
-# paragraphs and regularly skips short, isolated UI labels ("Name", "OK") on a
-# busy screen. Sparse-text mode (psm 11) finds those, so it runs as a second
-# pass when the first finds nothing -- matches the first pass already found
-# stay exactly the same.
-_OCR_PASSES = ("", "--psm 11")
+# OCR passes, tried in order until one finds the text:
+# 1. Tesseract's normal page layout.
+# 2. Sparse-text mode (psm 11): catches short, isolated UI labels ("Name",
+#    "OK") that the page layout skips.
+# 3. Adaptive (tiled Otsu) thresholding, Tesseract 5: the default single
+#    global threshold fails on screens mixing very dark and lighter areas
+#    (a dark theme next to other windows), where it can read no words at all.
+#    It's a fallback rather than the first pass because on a single window or
+#    a small area the global threshold reads more accurately. Older Tesseract
+#    versions ignore the unknown parameter with a warning.
+_OCR_PASSES = ("", "--psm 11", "--psm 3 -c thresholding_method=1")
 
 
 def find_text(frame: np.ndarray, offset: tuple, text: str, case_sensitive: bool,
-              ignore_line=None) -> Optional[MatchResult]:
-    found = find_text_all(frame, offset, text, case_sensitive, ignore_line, max_results=1)
+              ignore_line=None, lang: str = "eng", fuzzy: bool = False) -> Optional[MatchResult]:
+    found = find_text_all(frame, offset, text, case_sensitive, ignore_line, max_results=1, lang=lang, fuzzy=fuzzy)
     return found[0] if found else None
 
 
-def find_text_all(frame: np.ndarray, offset: tuple, text: str, case_sensitive: bool,
-                  ignore_line=None, max_results: int = 1) -> list:
-    """OCR the frame and look for the first line/word whose text contains `text`.
+# Small search areas are OCR'd at twice the size: Tesseract reads UI-sized
+# text (10-14 px) much more reliably that way, and a small area stays fast.
+# Full-screen frames are left alone, where doubling would cost seconds.
+_UPSCALE_MAX_PIXELS = 400_000
 
-    Checks whole OCR "lines" first (so multi-word phrases like "Sign Up" match),
-    falling back to individual words.
+
+def find_text_all(frame: np.ndarray, offset: tuple, text: str, case_sensitive: bool,
+                  ignore_line=None, max_results: int = 1, lang: str = "eng", fuzzy: bool = False) -> list:
+    """OCR the frame and return where `text` appears, best candidates first.
+
+    Words are compared with accents folded away (ü→u, ş→s, ı→i), so a
+    Turkish label still matches when Tesseract reads it with the English
+    model. Exact matches are looked for in every OCR pass first; with
+    `fuzzy`, small misreads ("Dosva", "Diizenle") are accepted after that.
+    `lang` is passed to Tesseract (e.g. "tur+eng" if that language is installed).
     """
     import pytesseract  # imported lazily so template-only configs don't need Tesseract installed
 
     _configure_tesseract(pytesseract)
-    needle = text if case_sensitive else text.lower()
+    h, w = frame.shape[:2]
+    if h * w <= _UPSCALE_MAX_PIXELS:
+        frame = cv2.resize(frame, (w * 2, h * 2), interpolation=cv2.INTER_CUBIC)
+        scale = offset[2] if len(offset) > 2 and offset[2] else 1.0
+        offset = (offset[0], offset[1], scale * 2)  # to_screen divides the doubled pixels back
+    needle = _fold(text, case_sensitive)
+
+    passes = []
     for ocr_config in _OCR_PASSES:
-        try:
-            data = pytesseract.image_to_data(frame, config=ocr_config, output_type=pytesseract.Output.DICT)
-        except pytesseract.TesseractNotFoundError:
-            raise RuntimeError(
-                "Tesseract OCR was not found. Install it (Windows: the UB-Mannheim installer; "
-                "macOS: brew install tesseract; Linux: sudo apt install tesseract-ocr), "
-                "or set TESSERACT_CMD to the full path of the tesseract executable."
-            ) from None
-        found = []
-        for match in _iter_ocr_matches(data, offset, needle, case_sensitive, ignore_line):
-            found.append(match)
-            if len(found) >= max_results:
-                break
+        data = _ocr(pytesseract, frame, ocr_config, lang)
+        passes.append(data)
+        found = list(_take(_iter_ocr_matches(data, offset, needle, case_sensitive, ignore_line), max_results))
         if found:
             return found
+    if fuzzy:
+        for data in passes:
+            found = list(_take(_iter_fuzzy_matches(data, offset, needle, case_sensitive, ignore_line), max_results))
+            if found:
+                return found
     return []
+
+
+def _ocr(pytesseract, frame, ocr_config: str, lang: str) -> dict:
+    try:
+        return pytesseract.image_to_data(frame, lang=lang or "eng", config=ocr_config,
+                                         output_type=pytesseract.Output.DICT)
+    except pytesseract.TesseractNotFoundError:
+        raise RuntimeError(
+            "Tesseract OCR was not found. Install it (Windows: the UB-Mannheim installer; "
+            "macOS: brew install tesseract; Linux: sudo apt install tesseract-ocr), "
+            "or set TESSERACT_CMD to the full path of the tesseract executable."
+        ) from None
+    except pytesseract.TesseractError as exc:
+        if "Failed loading language" in str(exc) or "Error opening data file" in str(exc):
+            raise RuntimeError(
+                f"Tesseract has no data for language {lang!r}. Install that language "
+                "(Windows: run the UB-Mannheim installer again and tick it under 'Additional language data'; "
+                "macOS: brew install tesseract-lang; Linux: e.g. sudo apt install tesseract-ocr-tur), "
+                "or use 'eng'."
+            ) from None
+        raise
+
+
+def _take(iterable, limit: int):
+    for i, item in enumerate(iterable):
+        if i >= limit:
+            return
+        yield item
+
+
+def _fold(text: str, case_sensitive: bool) -> str:
+    """Compare-friendly form of a word: accents removed (ü→u, ş→s), dotless ı→i,
+    lowercased unless case-sensitive."""
+    text = text.replace("ı", "i").replace("İ", "I")
+    text = "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
+    return text if case_sensitive else text.lower()
+
+
+# Misreads Tesseract makes all the time on UI text, undone before fuzzy matching.
+_OCR_CONFUSIONS = (("ii", "u"), ("rn", "m"), ("vv", "w"), ("0", "o"), ("|", "l"))
+_EDGE_MARKS = re.compile(r"^[\W_]+|[\W_]+$")
+
+
+def _unconfuse(text: str) -> str:
+    # OCR often glues stray marks to a word ("_Diizenle", "—Save"): drop them first.
+    text = _EDGE_MARKS.sub("", text)
+    for wrong, right in _OCR_CONFUSIONS:
+        text = text.replace(wrong, right)
+    return text
+
+
+def _edit_distance(a: str, b: str) -> int:
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        current = [i]
+        for j, cb in enumerate(b, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb)))
+        previous = current
+    return previous[-1]
+
+
+def _allowed_edits(length: int) -> int:
+    # Short words must match exactly: "Save"/"Same" or "Open"/"Oven" are different words.
+    if length <= 4:
+        return 0
+    return 1 if length <= 8 else 2
 
 
 def _word_end_after(spans: list, pos: int) -> int:
@@ -251,8 +336,36 @@ def _word_end_after(spans: list, pos: int) -> int:
     return pos
 
 
+def _ocr_lines(data: dict):
+    """Group OCR words into lines: list of word-index lists."""
+    lines: dict = {}  # (block, par, line) -> list of word indices
+    for i in range(len(data.get("text", []))):
+        word = data["text"][i]
+        if not word or not word.strip():
+            continue
+        key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
+        lines.setdefault(key, []).append(i)
+    return list(lines.values())
+
+
+def _box_match(data: dict, offset: tuple, covered: list, line_text: str, score: Optional[float] = None,
+               fuzzy: bool = False) -> MatchResult:
+    x0 = min(data["left"][i] for i in covered)
+    y0 = min(data["top"][i] for i in covered)
+    x1 = max(data["left"][i] + data["width"][i] for i in covered)
+    y1 = max(data["top"][i] + data["height"][i] for i in covered)
+    x, y = to_screen(offset, (x0 + x1) // 2, (y0 + y1) // 2)
+    if score is None:
+        confs = data.get("conf", ["-1"] * len(data["text"]))
+        word_confs = [max(float(confs[i] or -1), 0.0) for i in covered]
+        score = sum(word_confs) / len(word_confs) / 100.0
+    return MatchResult(x=x, y=y, score=score, label=" ".join(data["text"][i] for i in covered),
+                       context=line_text, fuzzy=fuzzy)
+
+
 def _iter_ocr_matches(data: dict, offset: tuple, needle: str, case_sensitive: bool, ignore_line=None):
-    """Yield every place `needle` appears in OCR output, as the centre of the words it covers.
+    """Yield every place `needle` (already folded) appears in OCR output, as the
+    centre of the words it covers.
 
     Words are grouped into OCR lines so a phrase spanning words ("Sign Up")
     still matches, but the click point is only the matched words' box, not
@@ -261,43 +374,48 @@ def _iter_ocr_matches(data: dict, offset: tuple, needle: str, case_sensitive: bo
     `ignore_line(line_text)` can veto whole lines (the CLI skips its own
     command line, which is on screen in the terminal that ran it).
     """
-    n = len(data.get("text", []))
-    confs = data.get("conf", ["-1"] * n)
-
-    lines: dict = {}  # (block, par, line) -> list of word indices
-    for i in range(n):
-        word = data["text"][i]
-        if not word or not word.strip():
-            continue
-        key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
-        lines.setdefault(key, []).append(i)
-
-    for indices in lines.values():
-        # Join the line's words, remembering where each one sits in the string.
+    for indices in _ocr_lines(data):
+        line_text = " ".join(data["text"][i] for i in indices)
+        # Join the folded words, remembering where each one sits in the string.
         spans, parts, pos = [], [], 0
         for i in indices:
-            word = data["text"][i]
+            word = _fold(data["text"][i], case_sensitive)
             spans.append((i, pos, pos + len(word)))
             parts.append(word)
             pos += len(word) + 1
-        line_text = " ".join(parts)
-        haystack = line_text if case_sensitive else line_text.lower()
+        haystack = " ".join(parts)
         if needle not in haystack or (ignore_line is not None and ignore_line(line_text)):
             continue
         hit = haystack.find(needle)
         while hit >= 0:
             hit_end = hit + len(needle)
             covered = [i for i, w0, w1 in spans if w0 < hit_end and w1 > hit]
-            x0 = min(data["left"][i] for i in covered)
-            y0 = min(data["top"][i] for i in covered)
-            x1 = max(data["left"][i] + data["width"][i] for i in covered)
-            y1 = max(data["top"][i] + data["height"][i] for i in covered)
-            x, y = to_screen(offset, (x0 + x1) // 2, (y0 + y1) // 2)
-            word_confs = [max(float(confs[i] or -1), 0.0) for i in covered]
-            yield MatchResult(
-                x=x, y=y,
-                score=sum(word_confs) / len(word_confs) / 100.0,
-                label=" ".join(data["text"][i] for i in covered),
-                context=line_text,
-            )
+            yield _box_match(data, offset, covered, line_text)
             hit = haystack.find(needle, max(hit_end, _word_end_after(spans, hit_end)))
+
+
+def _iter_fuzzy_matches(data: dict, offset: tuple, needle: str, case_sensitive: bool, ignore_line=None):
+    """Like _iter_ocr_matches, for small OCR misreads: compares the search text
+    with every run of the same number of words, after undoing common OCR
+    confusions, allowing 1 wrong character for 5-8 letters and 2 above that.
+    Best (fewest edits) first."""
+    target = _unconfuse(needle)
+    n_words = max(1, len(needle.split()))
+    allowed = _allowed_edits(len(target.replace(" ", "")))
+    if allowed == 0:
+        return
+    candidates = []
+    for indices in _ocr_lines(data):
+        line_text = " ".join(data["text"][i] for i in indices)
+        if ignore_line is not None and ignore_line(line_text):
+            continue
+        words = [_unconfuse(_fold(data["text"][i], case_sensitive)) for i in indices]
+        for start in range(0, len(indices) - n_words + 1):
+            window = " ".join(words[start:start + n_words])
+            distance = _edit_distance(window, target)
+            if distance <= allowed:
+                candidates.append((distance, indices[start:start + n_words], line_text))
+    candidates.sort(key=lambda c: c[0])
+    for distance, covered, line_text in candidates:
+        yield _box_match(data, offset, covered, line_text,
+                         score=1.0 - distance / max(len(target), 1), fuzzy=True)
