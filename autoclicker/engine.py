@@ -8,7 +8,7 @@ from typing import Optional
 
 from . import actions, capture
 from .config import AppConfig
-from .finder import find_target
+from .finder import MAX_MATCHES, find_targets
 
 logger = logging.getLogger("autoclicker.engine")
 
@@ -92,21 +92,25 @@ class Engine:
                     continue
                 self._last_ai_check[target.name] = time.time()
             try:
-                result = find_target(frame, offset, target, settings)
+                results = find_targets(frame, offset, target, settings, limit=MAX_MATCHES if target.all_matches else 1)
             except Exception:
                 logger.exception("matcher failed for target '%s'", target.name)
                 continue
 
-            if result is None:
+            if not results:
                 continue
 
-            logger.info("MATCH '%s' score=%.2f at (%d, %d)", target.name, result.score, result.x, result.y)
-            try:
-                actions.perform(target, result.x, result.y, settings.move_mouse_duration, settings.dry_run)
-            except actions.FailSafeException:
-                raise  # not an ordinary action error: abort the whole loop
-            except Exception:
-                logger.exception("action failed for target '%s'", target.name)
+            acted = False
+            for result in results:
+                logger.info("MATCH '%s' score=%.2f at (%d, %d)", target.name, result.score, result.x, result.y)
+                try:
+                    actions.perform(target, result.x, result.y, settings.move_mouse_duration, settings.dry_run)
+                    acted = True
+                except actions.FailSafeException:
+                    raise  # not an ordinary action error: abort the whole loop
+                except Exception:
+                    logger.exception("action failed for target '%s'", target.name)
+            if not acted:
                 continue
 
             self._last_click[target.name] = time.time()

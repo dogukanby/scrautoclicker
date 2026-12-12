@@ -1,0 +1,46 @@
+name: Build Windows exe
+
+# Builds dist/ScrAutoClicker.exe on a Windows runner.
+# - Every pull request and every push to main builds it; download it from the
+#   run's "Artifacts" section.
+# - "Run workflow" in the Actions tab builds it on demand.
+# - Pushing a tag like v0.4.0 also attaches the exe to a GitHub Release.
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: write  # needed to create the release on tag pushes
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements-build.txt
+
+      - name: Check the app imports
+        run: python -c "import autoclicker.gui, autoclicker.cli; print('ok')"
+
+      - name: Build the exe
+        run: pyinstaller --noconfirm ScrAutoClicker.spec
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScrAutoClicker
+          path: dist/ScrAutoClicker.exe
+
+      - name: Attach to a release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/ScrAutoClicker.exe

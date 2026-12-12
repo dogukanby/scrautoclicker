@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time
 
 import pyautogui
 
@@ -29,7 +30,45 @@ def check_failsafe() -> None:
     pyautogui.failSafeCheck()
 
 
+def invalid_keys(keys) -> list:
+    """The entries of `keys` pyautogui doesn't know (e.g. a typo like 'contrl')."""
+    return [k for k in keys if not pyautogui.isValidKey(k)]
+
+
+def press_keys(keys, hold: float = 0.0) -> None:
+    """Press one key, a combination (ctrl+s) or hold keys down for `hold`
+    seconds. While holding, the corner failsafe is still checked every 0.1 s,
+    and the keys are always released."""
+    keys = [k.lower() for k in keys]
+    if hold > 0:
+        for k in keys:
+            pyautogui.keyDown(k)
+        try:
+            end = time.monotonic() + hold
+            while time.monotonic() < end:
+                check_failsafe()
+                time.sleep(min(0.1, max(0.0, end - time.monotonic())))
+        finally:
+            for k in reversed(keys):
+                pyautogui.keyUp(k)
+    elif len(keys) == 1:
+        pyautogui.press(keys[0])
+    else:
+        pyautogui.hotkey(*keys)
+
+
 def perform(target: Target, x: int, y: int, move_duration: float, dry_run: bool) -> None:
+    if target.action == "key":
+        # Keys go to whatever window has focus; the match only decides *when*.
+        combo = "+".join(target.keys or [])
+        held = f" for {target.hold:g}s" if target.hold else ""
+        if dry_run:
+            logger.info("[DRY RUN] would press %s%s for target '%s' (seen at (%d, %d))", combo, held, target.name, x, y)
+            return
+        press_keys(target.keys or [], target.hold)
+        logger.info("pressed %s%s for target '%s' (seen at (%d, %d))", combo, held, target.name, x, y)
+        return
+
     offset_x, offset_y = target.click_offset or [0, 0]
     x += offset_x
     y += offset_y

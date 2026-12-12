@@ -14,7 +14,7 @@ import time
 
 from . import actions, capture
 from .config import AppConfig, Run, Target
-from .finder import find_target
+from .finder import MAX_MATCHES, find_targets
 
 logger = logging.getLogger("autoclicker.run_engine")
 
@@ -53,13 +53,13 @@ class RunEngine:
 
             frame, offset = capture.grab(settings.region)
             try:
-                result = find_target(frame, offset, target, settings)
+                results = find_targets(frame, offset, target, settings, limit=MAX_MATCHES if target.all_matches else 1)
             except Exception:
                 logger.exception("run '%s': matcher failed for step '%s'", self.run.name, target.name)
-                result = None
+                results = []
 
-            if result is not None:
-                return result
+            if results:
+                return results
             time.sleep(interval_s)
 
         return None
@@ -87,16 +87,17 @@ class RunEngine:
                 for target in steps:
                     if self._stop.is_set():
                         break
-                    result = self._wait_for_match(target)
-                    if result is None or self._stop.is_set():
+                    results = self._wait_for_match(target)
+                    if not results or self._stop.is_set():
                         break
-                    logger.info("run '%s' step MATCH '%s' at (%d, %d)", self.run.name, target.name, result.x, result.y)
-                    try:
-                        actions.perform(target, result.x, result.y, settings.move_mouse_duration, settings.dry_run)
-                    except actions.FailSafeException:
-                        raise  # not an ordinary action error: abort the whole run
-                    except Exception:
-                        logger.exception("run '%s': action failed for step '%s'", self.run.name, target.name)
+                    for result in results:
+                        logger.info("run '%s' step MATCH '%s' at (%d, %d)", self.run.name, target.name, result.x, result.y)
+                        try:
+                            actions.perform(target, result.x, result.y, settings.move_mouse_duration, settings.dry_run)
+                        except actions.FailSafeException:
+                            raise  # not an ordinary action error: abort the whole run
+                        except Exception:
+                            logger.exception("run '%s': action failed for step '%s'", self.run.name, target.name)
 
                 iterations += 1
                 if not self.run.loop:

@@ -16,11 +16,19 @@ technical reference — architecture, `config.yaml` format, and CLI usage.
 
 ## Features
 
-- **Three ways to find things on screen**
-  - `template` — match a cropped reference image with OpenCV (free, offline, fast)
+- **Four ways to find things on screen**
+  - `template` — match a cropped reference image with OpenCV (free, offline, fast).
+    Transparent PNGs match only their visible part, so game sprites still
+    match over a changing background, and templates can be searched at
+    several sizes when a game or app zooms
   - `text` — match a word or phrase via Tesseract OCR (free, offline, fast)
+  - `color` — find patches of a color, like a health bar or a marker (free, offline, fastest)
   - `ai` — describe what to find in plain English; Claude looks at a
     screenshot and locates it (needs an API key, costs a little per check)
+- **Click, type or press keys** — including key combinations and holding a
+  key down, e.g. press a potion key when the health bar turns red
+- **Every match or just the best** — act on all coins/resources on screen in
+  one pass, and give each target its own search area
 - **Runs** — chain existing targets into an ordered sequence ("press A, then
   wait for B, then C"), optionally looping forever or a fixed number of times
 - **Dry run by default** — logs what it *would* click without ever moving
@@ -148,11 +156,25 @@ and on macOS/Linux see [Platform support](#platform-support).
 | `click` | Find a target and click it once (`--action double_click/right_click`, `--offset DX DY`, `--dry-run`). |
 | `type` | Find a field, click it, type `--write TEXT` (`--enter` to press Enter after). |
 | `screenshot PATH` | Save the screen, or `--region X Y W H` of it, e.g. to look at it or cut a template. |
+| `key KEY...` | Press a key or combination: `key e`, `key ctrl s`, `key w --hold 2`, `--repeat N`. |
+| `pixel X Y` | Print the color at a point, or wait for it: `--is "#ff0000"` / `--is-not ...` with `--timeout`. |
 | `watch` | Keep scanning for every target in a `config.yaml` (the classic mode, below). |
 
 Pick what to look for with exactly one of `--text "Save"` (OCR),
-`--image ok.png` (template) or `--describe "the blue Submit button"`
+`--image ok.png` (template), `--color "#d01e1e"` (color patches, largest
+first; `--tolerance`, `--min-area`) or `--describe "the blue Submit button"`
 (Claude vision; needs `ANTHROPIC_API_KEY`, and each check is a paid API call).
+
+For games and anything with many similar objects:
+
+```bash
+scrautoclicker locate --image coin.png --all --scales auto     # every coin, at 60%-160% size
+scrautoclicker click --image coin.png --all --between 0.2      # click them all
+scrautoclicker click --image ore.png --near 960 540            # the one closest to your character
+scrautoclicker locate --color "#d01e1e" --region 20 20 220 30  # is the health bar still red?
+scrautoclicker pixel 120 28 --is-not "#d01e1e" --timeout 60    # wait until it isn't
+scrautoclicker key 1                                           # then press the potion key
+```
 
 ```bash
 scrautoclicker locate --text "Save"
@@ -325,9 +347,17 @@ per-user folder above).
 | Key | Applies to | Meaning |
 |---|---|---|
 | `name` | all | Unique identifier, also used as a step name in `runs` |
-| `match` | all | `template`, `text`, or `ai` |
-| `action` | all | `click`, `double_click`, `right_click`, or `type` |
-| `template` | `match: template` | Path to the reference image under `templates/` |
+| `match` | all | `template`, `text`, `color`, or `ai` |
+| `action` | all | `click`, `double_click`, `right_click`, `type`, or `key` |
+| `template` | `match: template` | Path to the reference image under `templates/`. A PNG with transparency matches only its visible pixels |
+| `scales` | `match: template` | Sizes to try, e.g. `[0.8, 1.0, 1.2]`, or `auto` (60%–160%). Default: as captured |
+| `color` | `match: color` | `"#rrggbb"` to look for |
+| `tolerance` | `match: color` | Allowed difference per RGB channel, 0–255 (default `30`) |
+| `min_area` | `match: color` | Ignore patches smaller than this many pixels (default `20`) |
+| `region` | all | `[x, y, w, h]`: search only this area for this target (overrides `settings.region`) |
+| `all_matches` | not `ai` | Act on every match each scan, not just the best one (default `false`) |
+| `keys` | `action: key` | Key or combination: `e`, `[ctrl, s]` or `ctrl+s`. Keys go to the focused window |
+| `hold` | `action: key` | Seconds to hold the key(s) down (default `0`: a normal press) |
 | `text` | `match: text` | The string to search for via OCR |
 | `case_sensitive` | `match: text` | Exact-case matching (default `false`) |
 | `instruction` | `match: ai` | Plain-English description of what to find |
@@ -366,6 +396,27 @@ per-user folder above).
   below X and above Y", not "a pressable button"), and prefer template/text
   matching wherever they'll actually work.
 
+### Games
+
+- Cut sprites out as **PNGs with a transparent background** (most image
+  editors can erase the background). Only the visible pixels are compared,
+  so a coin still matches whether it lies on grass, sand or water. A
+  rectangular screenshot crop includes whatever was behind the object and
+  stops matching when that changes.
+- If the camera or UI zoom changes, use `scales: auto` (`--scales auto`):
+  the template is tried from 60% to 160% of its size. That costs one match
+  per size, so combine it with a `region` where you can.
+- `all_matches: true` / `--all` acts on every match in one scan (collect all
+  coins); `--near X Y` picks the match closest to a point, such as your
+  character in the middle of the screen.
+- `match: color` with a small `region` is the cheapest check there is:
+  "is the health bar still red", "did the cooldown icon turn grey". Pair it
+  with `action: key` to press a key when it happens.
+- Use **borderless windowed** mode rather than exclusive fullscreen: in
+  exclusive fullscreen many games hand screen capture a black image.
+- Some DirectX games ignore the virtual key and mouse events pyautogui sends
+  (they read hardware scan codes); in those, clicks and keys may do nothing.
+
 ## A note on scope
 
 This is a generic UI-automation tool, similar in spirit to RPA tools like
@@ -395,10 +446,10 @@ scrautoclicker/
   autoclicker/
     config.py              # loads/saves/validates config.yaml (Settings/Target/Run)
     cli.py                 # `scrautoclicker` commands: watch, locate, click, type, screenshot
-    finder.py               # one target -> match, shared by the engines and the CLI
+    finder.py               # one target -> matches (per-target area, every match), shared by the engines, GUI and CLI
     paths.py                # where config/templates/logs live (checkout, exe, or per-user folder)
     capture.py                # mss screen capture + frame-to-screen coordinate mapping (HiDPI)
-    matcher.py                 # OpenCV template match + Tesseract OCR search
+    matcher.py                 # OpenCV template match (masks, scales) + color search + Tesseract OCR search
     ai_matcher.py                # Claude vision match ("match: ai" targets)
     region_picker.py               # drag-to-select screen region overlay (GUI)
     actions.py                       # pyautogui click/type execution
