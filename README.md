@@ -97,9 +97,8 @@ ScrAutoClicker's `config.yaml` has two top-level concepts:
   existing targets, played back one step at a time: wait for step 1's target
   to appear, act, move to step 2, and so on. Optionally loop the whole
   sequence forever or a set number of times. Runs are independent of the
-  target watcher and have their own Start/Pause/Stop per run. **Runs are
-  currently GUI-only** — the CLI (`main.py`) only starts the target watcher
-  described above, not `runs[]`.
+  target watcher and have their own Start/Pause/Stop per run in the GUI; from
+  the command line, `run NAME` plays one ([below](#5-run-it)).
 
 ## Platform support
 
@@ -174,6 +173,7 @@ and on macOS/Linux see [Platform support](#platform-support).
 | `key KEY...` | Press a key or combination: `key e`, `key ctrl s`, `key w --hold 2`, `--repeat N`. |
 | `pixel X Y` | Print the color at a point, or wait for it: `--is "#ff0000"` / `--is-not ...` with `--timeout`. |
 | `watch` | Keep scanning for every target in a `config.yaml` (the classic mode, below). |
+| `run NAME` | Play one of the config's runs: its targets in order, optionally looping (`--list` shows them; below). |
 
 Pick what to look for with exactly one of `--text "Save"` (OCR),
 `--image ok.png` (template), `--color "#d01e1e"` (color patches, largest
@@ -230,9 +230,9 @@ When nothing is found you get `"found": false` with `"reason"`:
 
 | Code | Meaning |
 |---|---|
-| `0` | Found (and acted, for `click`/`type`), or `watch` finished |
+| `0` | Found (and acted, for `click`/`type`), or `watch`/`run` finished |
 | `2` | Bad arguments, or the config failed to load or validate |
-| `3` | Not found before the timeout (`watch --exit-when-done`: once-targets still pending) |
+| `3` | Not found before the timeout (`watch --exit-when-done`: once-targets still pending; `run`: a step didn't appear before `--step-timeout` or `--timeout`) |
 | `4` | Aborted by the corner failsafe |
 | `5` | Runtime error, e.g. Tesseract missing, unreadable image, API error |
 | `130` | Interrupted with Ctrl+C |
@@ -327,6 +327,34 @@ Both exit flags are meant for scripts and AI agents driving the CLI, e.g.:
 ```powershell
 python main.py watch --config task.yaml --dry-run --exit-when-done --timeout 30
 ```
+
+To play one of the config's runs (an ordered "A, then B, then C" sequence of
+its targets) instead of the watcher:
+
+```powershell
+python main.py run --config config.yaml --list     # the runs, their steps, and any step naming a missing target
+python main.py run farm --config config.yaml --live --loops 10 --step-timeout 30 --timeout 600
+```
+
+- `--loops N` — play the sequence N times, instead of what the run's `loop` /
+  `loop_count` say (`0` = until stopped).
+- `--step-timeout SECONDS` — stop if one step's target doesn't show up within
+  this long. Without it a step waits for as long as it takes, as in the GUI.
+- `--timeout SECONDS`, `--dry-run`, `--live` — as for `watch`. The pause and
+  stop hotkeys (F6 / F7 by default) and the screen-corner failsafe work too.
+
+When it ends, `run` prints one JSON object on stdout (logs go to stderr), so
+scripts and AI agents can chain it like the one-shot commands:
+
+```json
+{"command": "run", "run": "farm", "dry_run": false, "steps": ["open", "collect", "close"], "ok": true, "reason": "done", "loops_done": 10, "matches": 30, "performed": 30, "elapsed_s": 84.2}
+```
+
+`reason` is `done`, `stopped` (stop hotkey), `timeout`, `step_timeout`,
+`failsafe`, `interrupted` or `error`. When the run didn't finish,
+`stopped_at` names the step it was on (`{"step": 2, "target": "collect"}`,
+counting from 1). `matches` counts step matches acted on, `performed` the
+real clicks and key presses (0 in dry run).
 
 `watch` exits `0` when every once-target fired (`--exit-when-done`), when
 stopped with the panic hotkey, or when `--timeout` is reached without
