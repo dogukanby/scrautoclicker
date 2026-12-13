@@ -20,10 +20,18 @@ in a config.yaml (what ``python main.py --config ...`` has always done):
 
     scrautoclicker watch --config task.yaml --dry-run --exit-when-done --timeout 30
 
+``run`` plays one of the config's runs (an ordered "A, then B, then C"
+sequence of its targets) and, like the one-shot commands, prints one JSON
+object when it ends:
+
+    scrautoclicker run --config task.yaml --list
+    scrautoclicker run farm --config task.yaml --live --loops 10 --step-timeout 30 --timeout 600
+
 Exit codes:
     0    success (found / acted / finished)
     2    bad arguments, or the config failed to load or validate
-    3    target not found before the timeout (watch: once-targets still pending)
+    3    target not found before the timeout (watch: once-targets still pending;
+         run: a step didn't appear before --step-timeout or --timeout)
     4    aborted by the corner failsafe (mouse moved into a screen corner)
     5    runtime error, e.g. Tesseract not installed or an API error (one-shot commands)
     130  interrupted with Ctrl+C
@@ -53,7 +61,7 @@ EXIT_ERROR = 5
 EXIT_INTERRUPTED = 130
 
 ONE_SHOT = ("locate", "click", "type", "screenshot", "key", "pixel")
-COMMANDS = ("watch",) + ONE_SHOT
+COMMANDS = ("watch", "run") + ONE_SHOT
 
 log = logging.getLogger("autoclicker.cli")
 
@@ -90,6 +98,13 @@ def _non_negative_seconds(value: str) -> float:
     if seconds < 0:
         raise argparse.ArgumentTypeError("must be 0 or more")
     return seconds
+
+
+def _non_negative_int(value: str) -> int:
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return number
 
 
 # One-shot commands keep stdout for the single JSON result: anything else a
@@ -179,6 +194,112 @@ def _cmd_watch(args, parser) -> int:
         reason or "stopped", ", ".join(pending) if pending else "none", code,
     )
     return code
+
+
+# ---------------------------------------------------------------- run
+
+_RUN_EXIT_CODES = {
+    "done": EXIT_OK,
+    "stopped": EXIT_OK,  # stopped with the panic hotkey, like watch
+    "timeout": EXIT_NOT_FOUND,
+    "step_timeout": EXIT_NOT_FOUND,
+    "failsafe": EXIT_FAILSAFE,
+    "interrupted": EXIT_INTERRUPTED,
+    "error": EXIT_ERROR,
+}
+
+
+def _run_json(run, target_names: set) -> dict:
+    out = {"name": run.name, "steps": list(run.steps), "loop": run.loop, "loop_count": run.loop_count}
+    missing = [s for s in run.steps if s not in target_names]
+    if missing:
+        out["missing_targets"] = missing  # `run` refuses to start this one
+    return out
+
+
+def _cmd_run(args, parser) -> int:
+    try:
+        config = load_config(args.config)
+    except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+        parser.error(f"could not load config {args.config!r}: {exc}")
+
+    target_names = {t.name for t in config.targets}
+    if args.list:
+        return _emit({"command": "run", "config": os.path.abspath(args.config),
+                      "runs": [_run_json(r, target_names) for r in config.runs]}, EXIT_OK)
+
+    names = [r.name for r in config.runs]
+    if not args.name:
+        parser.error("run: give the name of a run, or --list to see them" + (f" ({', '.join(names)})" if names else ""))
+    run = next((r for r in config.runs if r.name == args.name), None)
+    if run is None:
+        parser.error(f"run: no run named {args.name!r} in {args.config}" + (f"; runs: {', '.join(names)}" if names else "; it has no runs"))
+    missing = [s for s in run.steps if s not in target_names]
+    if missing:
+        parser.error(f"run {run.name!r}: these steps name targets that don't exist: {', '.join(missing)}")
+
+    if args.dry_run:
+        config.settings.dry_run = True
+    elif args.live:
+        config.settings.dry_run = False
+
+    _setup_logging(sys.stderr)
+    payload: dict = {"command": "run", "run": run.name, "dry_run": config.settings.dry_run, "steps": list(run.steps)}
+    try:
+        # pyautogui connects to the display on import: report a missing X
+        # server or macOS permission as JSON, not a traceback.
+        from pynput import keyboard
+
+        from .run_engine import RunEngine
+    except Exception as exc:
+        log.exception("could not start")
+        return _emit({**payload, "ok": False, "reason": "error", "error": f"{type(exc).__name__}: {exc}"}, EXIT_ERROR)
+
+    engine = RunEngine(config, run, timeout_s=args.timeout, step_timeout_s=args.step_timeout,
+                       loops=args.loops, stop_on_error=True)
+    if engine.total_loops() == 0 and not args.timeout:
+        log.warning("run '%s' loops until stopped: press %s or move the mouse into a screen corner to stop it",
+                    run.name, config.settings.panic_hotkey)
+    if not config.settings.dry_run:
+        log.warning("LIVE MODE: this will move your mouse and click/type for real. "
+                    "Move the mouse to a screen corner at any time to abort (failsafe).")
+
+    def on_press(key):
+        try:
+            name = key.char
+        except AttributeError:
+            name = key.name if hasattr(key, "name") else str(key)
+        name = (name or "").lower()
+        if name == config.settings.toggle_hotkey.lower():
+            engine.toggle()
+        elif name == config.settings.panic_hotkey.lower():
+            engine.stop()
+            return False  # stop the listener
+
+    listener = None
+    try:
+        listener = keyboard.Listener(on_press=on_press)
+        listener.start()
+        log.info("hotkeys: '%s' = pause/resume, '%s' = stop",
+                 config.settings.toggle_hotkey, config.settings.panic_hotkey)
+    except Exception:
+        log.warning("could not listen for hotkeys; stop with the screen-corner failsafe or Ctrl+C", exc_info=True)
+
+    started = time.monotonic()
+    try:
+        reason = engine.run_loop() or "stopped"
+    finally:
+        if listener is not None:
+            listener.stop()
+
+    payload.update(ok=reason == "done", reason=reason, loops_done=engine.iterations,
+                   matches=engine.matches, performed=engine.performed)
+    if reason != "done" and engine.step_index is not None:
+        payload["stopped_at"] = {"step": engine.step_index + 1, "target": run.steps[engine.step_index]}
+    if engine.error:
+        payload["error"] = engine.error
+    payload["elapsed_s"] = round(time.monotonic() - started, 2)
+    return _emit(payload, _RUN_EXIT_CODES.get(reason, EXIT_OK))
 
 
 # ---------------------------------------------------------------- one-shot
@@ -492,6 +613,20 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--exit-when-done", action="store_true",
                    help="exit as soon as every enabled target has fired (all enabled targets must have once: true)")
 
+    # run
+    r = sub.add_parser("run", help="play one of the config's runs: its targets in order, optionally looping")
+    r.add_argument("name", nargs="?", help="name of the run (see --list)")
+    r.add_argument("--config", default="config.yaml", help="path to config.yaml")
+    r.add_argument("--list", action="store_true", help="print the config's runs as JSON and exit")
+    run_mode = r.add_mutually_exclusive_group()
+    run_mode.add_argument("--dry-run", action="store_true", help="force dry-run (log matches, never click)")
+    run_mode.add_argument("--live", action="store_true", help="force real clicking, overriding config's dry_run")
+    r.add_argument("--loops", type=_non_negative_int, metavar="N",
+                   help="play the sequence N times, overriding the run's loop settings (0 = until stopped)")
+    r.add_argument("--timeout", type=_positive_seconds, metavar="SECONDS", help="stop the whole run after this many seconds")
+    r.add_argument("--step-timeout", type=_positive_seconds, metavar="SECONDS",
+                   help="stop if one step's target doesn't appear within this many seconds")
+
     # shared options for locate / click / type
     def add_find_options(p):
         what = p.add_mutually_exclusive_group(required=True)
@@ -589,6 +724,8 @@ def main(argv: Optional[list] = None, default_command: Optional[str] = None) -> 
     global _RESULT_STREAM
     _RESULT_STREAM = sys.stdout
     with contextlib.redirect_stdout(sys.stderr):
+        if args.command == "run":
+            return _cmd_run(args, parser)
         if args.command == "screenshot":
             return _cmd_screenshot(args, parser)
         if args.command == "key":
